@@ -1,0 +1,210 @@
+<h1 align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/freefall-logo-dark.png">
+    <source media="(prefers-color-scheme: light)" srcset="assets/freefall-logo-light.png">
+    <img src="assets/freefall-logo-light.png" alt="Windows Freefall" width="320">
+  </picture>
+</h1>
+
+<p align="center">
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue" alt="License: MIT"></a>
+  <img src="https://img.shields.io/badge/Windows-10%20%2F%2011%20x64-0078D6?logo=windows" alt="Windows 10 / 11 x64">
+  <img src="https://img.shields.io/badge/Python-3.11%E2%80%933.13-3776AB?logo=python&logoColor=white" alt="Python 3.11-3.13">
+  <img src="https://img.shields.io/badge/Rust-Native%20Client-black?logo=rust" alt="Rust Native Client">
+</p>
+
+<p align="center"><b>Speak or type, and let it navigate your Windows desktop.</b></p>
+
+<p align="center">
+  <img src="assets/freefall-hook-talk-small.gif" alt="Freefall watching the screen and responding to a spoken or typed command" width="420">
+</p>
+
+**Windows Freefall** is a Windows-ready distribution and installer of [Freefall](https://github.com/walidboulanouar/freefall) — an open-source voice and screen automation agent that streams your display, plans UI actions line by line with your choice of AI model (Google Gemini, OpenAI, Anthropic, OpenRouter, or local Ollama), and passes every action through a safety gate before touching your apps.
+
+It pairs a **native Rust Windows client** (`freefall-windows.exe` using Windows.Graphics.Capture, UI Automation, and low-level keyboard/mouse hooks) with the **Python planning brain** (`freefall`), packaged with a one-command PowerShell installer, Start Menu & Desktop shortcuts, and automatic brain lifecycle management.
+
+---
+
+## Quick Install on Windows 10 / 11
+
+No administrator privileges or Visual Studio install required. Run one command in **PowerShell**:
+
+```powershell
+irm https://raw.githubusercontent.com/chauhanmanan03-engg/windows-freefall/main/install.ps1 | iex
+```
+
+Or clone the repository and run the installer locally:
+
+```powershell
+git clone https://github.com/chauhanmanan03-engg/windows-freefall.git
+cd windows-freefall
+.\install.ps1
+```
+
+### What `install.ps1` sets up for you
+
+1. Locates Python 3.13 / 3.12 / 3.11 (or installs Python 3.13 via `winget` if missing) and builds an isolated `.venv` with voice and local ONNX speech-to-text (`local-stt`) support.
+2. Ensures Rust is installed (automatically uses the self-contained `x86_64-pc-windows-gnu` toolchain when Visual Studio Build Tools are absent) and compiles `freefall-windows.exe` in release mode.
+3. Stages the runtime under `%LOCALAPPDATA%\Programs\Freefall` so `freefall-windows` automatically launches and stops its bundled Python brain on loopback (`127.0.0.1:8765`).
+4. Adds `freefall`, `freefall-windows`, and `freefall-brain` to your User `PATH`.
+5. Creates **Start Menu** and **Desktop** shortcuts (`Freefall`) so you can launch it with one click.
+
+> **Installer options:**
+> - `.\install.ps1 -Provider gemini:gemini-3.1-flash-lite` — pre-configures `~/.config/freefall/config.toml` for Gemini (never writes API keys to disk).
+> - `.\install.ps1 -SkipLocalStt` — skips the ~120 MB offline ONNX speech dependencies.
+> - `.\install.ps1 -SkipShortcuts` — installs CLI tools without Start Menu/Desktop icons.
+
+---
+
+## Configure Your AI Provider (No Keys Stored in Repo)
+
+API keys are read strictly from environment variables and are **never** written into project files or configs. Pick any provider:
+
+### Google Gemini (Recommended)
+
+```powershell
+# Save your key in Windows User environment variables (persists across terminals and shortcuts)
+[Environment]::SetEnvironmentVariable("GEMINI_API_KEY", "YOUR_GEMINI_API_KEY", "User")
+```
+
+Optionally set Gemini as your default planner, safety decider, and speech-to-text backend in `%USERPROFILE%\.config\freefall\config.toml`:
+
+```toml
+provider = "gemini:gemini-3.1-flash-lite"
+decider = "structured:gemini:gemini-3.1-flash-lite"
+stt = "gemini:gemini-3.1-flash-lite"
+```
+
+### Other Supported Providers
+
+Set the environment variable for whichever service you prefer:
+
+| Provider | Environment Variable | Example `--provider` flag |
+|---|---|---|
+| Google Gemini | `GEMINI_API_KEY` | `gemini:gemini-3.1-flash-lite` |
+| OpenAI | `OPENAI_API_KEY` | `openai:gpt-5.4` |
+| Anthropic | `ANTHROPIC_API_KEY` | `anthropic:claude-haiku-5-5` |
+| OpenRouter | `OPENROUTER_API_KEY` | `openrouter:google/gemini-3.1-flash-lite` |
+| DeepSeek | `DEEPSEEK_API_KEY` | `deepseek:deepseek-flash` |
+| Local Ollama / vLLM / LM Studio | *(no key required)* | `ollama:qwen2.5vl` |
+
+Verify your environment, displays, microphone, and provider keys anytime:
+
+```powershell
+freefall doctor
+```
+
+---
+
+## Architecture & How It Works
+
+<p align="center">
+  <img src="assets/freefall-feature-how-it-works.png" alt="How Freefall works: screen stream and voice feed a planner model, a fast decision model handles quick checks, and each command passes through a safety gate before execution.">
+</p>
+
+1. **Change-Gated Screen Capture (`Windows.Graphics.Capture`)**: Streams only changed frames of your primary display (or a single app's windows in Private mode) with timestamps.
+2. **Line-by-Line Streaming Execution**: The planner emits one command per line (`click`, `type`, `press`, `scroll`, `open`, `done`), dispatching the first action while later steps are still generating.
+3. **Typed Safety Decider & Gate**: Quick binary checks ("is this risky?", "is the step complete?") run through a fast decider backend, while risky actions (sending messages, deleting, payments, credentials, shell shortcuts) always ask for confirmation.
+4. **Instant Local Commands**: Simple requests such as `"scroll down"`, `"next tab"`, `"zoom in"`, `"click"`, and `"open notepad"` execute in ~1 ms locally without calling any LLM.
+
+---
+
+## Usage on Windows
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/freefall-readme-hero-dark.png">
+    <source media="(prefers-color-scheme: light)" srcset="assets/freefall-readme-hero-light.png">
+    <img src="assets/freefall-readme-hero-light.png" alt="Voice or text command locating and clicking a UI element">
+  </picture>
+</p>
+
+### 1. Desktop / Start Menu Shortcut
+Double-click **Freefall** on your Desktop or Start Menu. It launches the background brain in a minimized taskbar window, waits until the session check passes, and opens an interactive prompt in dry-run mode.
+
+### 2. Native Windows Client (`freefall-windows`)
+```powershell
+# Safe dry-run (plans steps and reports what it would do without clicking)
+freefall-windows --text "check what window is open"
+
+# Background mode scoped strictly to one app via Windows UI Automation
+freefall-windows --mode background --private notepad --text "type Hello from Freefall"
+
+# Instant local command (no API call needed)
+freefall-windows --text "scroll down"
+```
+
+### 3. Python CLI (`freefall`)
+```powershell
+# Offline scripted demo (no API key or network needed)
+freefall run --provider fake:demo --decider local --text "show me a dry run"
+
+# Live microphone voice session
+freefall run --live --voice
+
+# Start the brain server manually on ws://127.0.0.1:8765
+freefall serve
+
+# Start the local MCP server for Claude Code / Cursor / Codex
+freefall mcp
+```
+
+---
+
+## Operating Modes & Safety
+
+<p align="center">
+  <img src="assets/freefall-feature-modes.png" alt="Dry-run, Background, and Drive modes with Esc-twice kill switch">
+</p>
+
+- **Dry-run (default)**: Captures the screen and plans every click and keystroke without injecting input.
+- **Background (`--mode background --private APP`)**: Interacts with the bound application's controls through Windows UI Automation (`InvokePattern`, `ValuePattern`, `SetFocus`) without moving your mouse pointer.
+- **Guide (`--mode guide`)**: Explains how to accomplish a task without clicking or typing.
+- **Esc twice stops everything**: Pressing `Esc` twice within 1 second immediately halts the agent and releases any held keys or mouse buttons (`WH_KEYBOARD_LL` / `WH_MOUSE_LL` hooks). *Note: Windows blocks non-elevated hooks while an administrator window is focused.*
+- **Password protection**: Fields marked `IsPassword` by UI Automation are never read, logged, or sent to any model.
+- **Windows Terminal guard**: `--private WindowsTerminal` is refused because tabs can host other shells; launch a standalone `conhost.exe powershell` window when automating a terminal.
+
+---
+
+## Offline Voice (On-Device Speech-to-Text)
+
+Download an ONNX speech model once to transcribe push-to-talk audio completely offline on your laptop:
+
+```powershell
+freefall speech-model install parakeet:v3
+freefall speech-model status
+```
+
+Supported offline models: `parakeet:v3` (670 MB, 25 European languages), `canary:180m-flash` (580 MB, EN/FR/DE/ES), `whisper:small` (250 MB, 99 languages), `whisper:turbo` (1.1 GB, 99 languages).
+
+---
+
+## Comparison
+
+<p align="center">
+  <img src="assets/freefall-feature-compare.png" alt="Freefall compared with closed-source desktop agents on license, models, platform support, and cost">
+</p>
+
+---
+
+## Running Tests & Uninstall
+
+Run the Windows-compatible tests from the repository root:
+
+```powershell
+.\.venv\Scripts\python.exe -m pytest -p no:cacheprovider tests/test_windows_*.py tests/test_msi_*.py
+cargo test --locked --manifest-path clients/Cargo.toml -p freefall-windows -p freefall-client-core -p freefall-protocol
+```
+
+To remove the installed binaries, `PATH` entry, and Start Menu / Desktop shortcuts:
+
+```powershell
+.\uninstall.ps1
+```
+
+---
+
+## Upstream & License
+
+- **Original project**: [walidboulanouar/freefall](https://github.com/walidboulanouar/freefall)
+- **License**: [MIT](LICENSE)
