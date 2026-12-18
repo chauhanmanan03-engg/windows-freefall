@@ -1399,6 +1399,9 @@ def build_parser() -> argparse.ArgumentParser:
     nr.add_argument("app")
     nsub.add_parser("clear", help="forget all notes for all apps")
     notes.set_defaults(func=cmd_notes)
+
+    app_p = sub.add_parser("app", help="launch the floating Windows desktop companion UI")
+    app_p.set_defaults(func=cmd_app)
     return p
 
 
@@ -1699,6 +1702,12 @@ def cmd_mcp(args):
     from .mcp import run
 
     run(args.http)
+
+
+def cmd_app(_args):
+    from .gui import main as gui_main
+
+    return gui_main()
 
 
 def main(argv: list[str] | None = None) -> int:

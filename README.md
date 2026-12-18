@@ -43,11 +43,11 @@ cd windows-freefall
 
 ### What `install.ps1` sets up for you
 
-1. Locates Python 3.13 / 3.12 / 3.11 (or installs Python 3.13 via `winget` if missing) and builds an isolated `.venv` with voice and local ONNX speech-to-text (`local-stt`) support.
+1. Locates Python 3.13 / 3.12 / 3.11 (or installs Python 3.13 via `winget` if missing) and builds an isolated `.venv` with GUI, voice, and local ONNX speech-to-text (`local-stt`) support.
 2. Ensures Rust is installed (automatically uses the self-contained `x86_64-pc-windows-gnu` toolchain when Visual Studio Build Tools are absent) and compiles `freefall-windows.exe` in release mode.
-3. Stages the runtime under `%LOCALAPPDATA%\Programs\Freefall` so `freefall-windows` automatically launches and stops its bundled Python brain on loopback (`127.0.0.1:8765`).
-4. Adds `freefall`, `freefall-windows`, and `freefall-brain` to your User `PATH`.
-5. Creates **Start Menu** and **Desktop** shortcuts (`Freefall`) so you can launch it with one click.
+3. Stages the runtime under `%LOCALAPPDATA%\Programs\Freefall` so both `freefall-app` (the floating Skydive-style desktop UI) and `freefall-windows` run out of the box.
+4. Adds `freefall-app`, `freefall`, `freefall-windows`, and `freefall-brain` to your User `PATH`.
+5. Creates **Start Menu** and **Desktop** shortcuts (`Freefall`) that launch the floating desktop app directly with no console window.
 
 > **Installer options:**
 > - `.\install.ps1 -Provider gemini:gemini-3.1-flash-lite` — pre-configures `~/.config/freefall/config.toml` for Gemini (never writes API keys to disk).
@@ -119,8 +119,12 @@ freefall doctor
   </picture>
 </p>
 
-### 1. Desktop / Start Menu Shortcut
-Double-click **Freefall** on your Desktop or Start Menu. It launches the background brain in a minimized taskbar window, waits until the session check passes, and opens an interactive prompt in dry-run mode.
+### 1. Desktop App (Recommended — Skydive-Style Floating Companion)
+Double-click **Freefall** on your Desktop or Start Menu (or run `freefall-app` in PowerShell). It opens a sleek, always-on-top floating companion card with **no Command Prompt window** (and automatically hides itself from screen capture):
+
+- **Speak anytime**: Click the **🎙 Mic** button, hold **`Ctrl+Space`** anywhere in Windows and release to execute immediately, or toggle **Auto Voice: On** for continuous hands-free commands.
+- **Act (Drive), Dry-run, or Guide**: Default **Act (Drive)** mode executes real clicks, typing, app launches (`open Notepad`, `open Downloads`, `open youtube.com`), and shortcuts while tucking into a compact top pill.
+- **Inline safety approvals & instant stop**: Risky actions (sending messages, deleting, payments, closing apps) pop an **Allow / Cancel** prompt; pressing **`Esc` twice** or moving your mouse/typing stops execution at once.
 
 ### 2. Native Windows Client (`freefall-windows`)
 ```powershell

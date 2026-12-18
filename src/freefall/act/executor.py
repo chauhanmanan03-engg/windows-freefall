@@ -3,9 +3,10 @@
 from __future__ import annotations
 
 import asyncio
+import inspect
 from copy import deepcopy
 from dataclasses import dataclass, field
-from typing import Callable
+from typing import Awaitable, Callable
 
 from ..clock import SessionClock
 from ..commands import ELEMENT_VERBS, Command
@@ -31,11 +32,19 @@ class ExecResult:
 
 
 class Executor:
-    def __init__(self, backend, clock: SessionClock, killswitch: KillSwitch | None = None, live: bool = False):
+    def __init__(
+        self,
+        backend,
+        clock: SessionClock,
+        killswitch: KillSwitch | None = None,
+        live: bool = False,
+        open_handler: Callable[[str], str | Awaitable[str]] | None = None,
+    ):
         self.backend = backend
         self.clock = clock
         self.killswitch = killswitch or KillSwitch()
         self.live = live
+        self.open_handler = open_handler
         self.user_event_count: Callable[[], int] | None = None
         self.held = HeldState()
         # Where the last posted pointer event went, and where the held mouse
@@ -50,8 +59,20 @@ class Executor:
             res.error = "element commands need a client with an element table"
             return res
         if cmd.verb == "open" and self.live:
-            # Opening apps and folders is done by the Freefall app client.
-            res.error = "open needs the Freefall app client"
+            if self.open_handler is None:
+                # Opening apps and folders is done by the Freefall app client.
+                res.error = "open needs the Freefall app client"
+                return res
+            target = str(cmd.args.get("text", "")).strip()
+            try:
+                out = self.open_handler(target)
+                if inspect.isawaitable(out):
+                    out = await out
+                res.opened_app = str(out or target)
+                res.injected = True
+                res.posted_t = self.clock.now()
+            except Exception as exc:
+                res.error = str(exc)
             return res
         if cmd.verb == "copy" and self.live:
             res.error = "copy needs the Freefall app client"

@@ -98,9 +98,13 @@ local-stt = [
 # coverage: the CI gate's coverage floor (make ci-python); no dependencies of its own.
 dev = ["pytest==9.2.0", "iniconfig==2.3.1", "packaging==26.4", "pluggy==1.7.0", "pygments==2.21.0",
        "coverage==7.18.0"]
+gui = ["PySide6-Essentials==6.12.1", "shiboken6==6.12.1"]
 
 [project.scripts]
 freefall = "freefall.cli:main"
+
+[project.gui-scripts]
+freefall-app = "freefall.gui:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]

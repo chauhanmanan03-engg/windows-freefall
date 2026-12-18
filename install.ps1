@@ -170,9 +170,9 @@ if (-not (Test-Path $VenvPython)) {
 
 & $VenvPython -m pip install --upgrade pip --quiet
 $extras = if (-not $SkipLocalStt -and ($py.Version -eq "3.12" -or $py.Version -eq "3.13")) {
-  "voice,local-stt"
+  "voice,local-stt,gui"
 } else {
-  "voice"
+  "voice,gui"
 }
 Write-Host "Installing freefall[$extras]..."
 & $VenvPython -m pip install -e "$RepoDir[$extras]"
@@ -225,6 +225,11 @@ foreach ($rel in @("freefall.cmd", "freefall-brain.cmd", "bin\freefall-brain.cmd
   "@echo off`r`n`"%~dp0..\brain\python\python.exe`" -I -B -m freefall.cli %*`r`n",
   [Text.Encoding]::ASCII
 )
+[IO.File]::WriteAllText(
+  (Join-Path $BinDir "freefall-app.cmd"),
+  "@echo off`r`nstart `"`" `"%~dp0..\brain\python\pythonw.exe`" -I -B -m freefall.gui %*`r`n",
+  [Text.Encoding]::ASCII
+)
 
 # Link brain\python and brain\Lib to .venv so freefall-windows auto-starts the brain cleanly
 $BrainPy = Join-Path $BrainDir "python"
@@ -249,15 +254,17 @@ if ($parts -notcontains $BinDir) {
 
 if (-not $SkipShortcuts) {
   $ws = New-Object -ComObject WScript.Shell
+  $pythonw = Join-Path $BrainPy "pythonw.exe"
   $targets = @(
     (Join-Path ([Environment]::GetFolderPath("Programs")) "Freefall.lnk"),
     (Join-Path ([Environment]::GetFolderPath("Desktop")) "Freefall.lnk")
   )
   foreach ($lnk in $targets) {
     $sc = $ws.CreateShortcut($lnk)
-    $sc.TargetPath = Join-Path $InstallDir "freefall.cmd"
+    $sc.TargetPath = $pythonw
+    $sc.Arguments = "-I -B -m freefall.gui"
     $sc.WorkingDirectory = $InstallDir
-    $sc.Description = "Start the Freefall brain and give it tasks"
+    $sc.Description = "Freefall - Voice & Screen AI Companion"
     $sc.Save()
     Write-Host "Created shortcut: $lnk"
   }

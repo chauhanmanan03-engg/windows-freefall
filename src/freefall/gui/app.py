@@ -1,0 +1,963 @@
+"""ChatGPT Skydive / Freefall-style floating Windows Desktop Companion UI."""
+
+from __future__ import annotations
+
+import ctypes
+import os
+import sys
+from pathlib import Path
+
+from PySide6.QtCore import QPoint, QSize, Qt, QTimer, Signal
+from PySide6.QtGui import QAction, QColor, QFont, QIcon, QKeySequence, QPainter, QPen, QPixmap, QShortcut
+from PySide6.QtWidgets import (
+    QApplication,
+    QCheckBox,
+    QComboBox,
+    QDialog,
+    QFrame,
+    QHBoxLayout,
+    QLabel,
+    QLineEdit,
+    QListWidget,
+    QListWidgetItem,
+    QMenu,
+    QProgressBar,
+    QPushButton,
+    QSystemTrayIcon,
+    QTextEdit,
+    QVBoxLayout,
+    QWidget,
+)
+
+from ..config import DEFAULT_KEY_ENVS, load_config
+from .engine import FreefallEngine
+from .hotkeys import GlobalHotkeyMonitor, MicRecorder, list_input_devices
+
+WDA_EXCLUDEFROMCAPTURE = 0x00000011
+
+_STATE_COLORS = {
+    "ready": "#22C55E",
+    "listening": "#38BDF8",
+    "thinking": "#A78BFA",
+    "acting": "#F59E0B",
+    "paused": "#FB7185",
+    "warn": "#FBBF24",
+    "error": "#EF4444",
+}
+
+_PROVIDER_DEFAULTS = {
+    "gemini": ("gemini:gemini-3.1-flash-lite", "GEMINI_API_KEY"),
+    "openrouter": ("openrouter:google/gemini-3.1-flash-lite", "OPENROUTER_API_KEY"),
+    "openai": ("openai:gpt-5.4", "OPENAI_API_KEY"),
+    "anthropic": ("anthropic:claude-haiku-5-5", "ANTHROPIC_API_KEY"),
+    "ollama": ("ollama:qwen2.5vl", ""),
+    "fake": ("fake:demo", ""),
+}
+
+_APP_QSS = """
+QWidget {
+    font-family: "Segoe UI", "Inter", sans-serif;
+    color: #F3F4F6;
+}
+QFrame#Card {
+    background-color: rgba(15, 18, 26, 244);
+    border: 1px solid #2A3142;
+    border-radius: 18px;
+}
+QFrame#Pill {
+    background-color: rgba(15, 18, 26, 242);
+    border: 1px solid #30384D;
+    border-radius: 20px;
+}
+QFrame#SubCard {
+    background-color: #171B26;
+    border: 1px solid #262D3E;
+    border-radius: 12px;
+}
+QFrame#ConfirmCard {
+    background-color: #261B21;
+    border: 1px solid #BE123C;
+    border-radius: 12px;
+}
+QTextEdit#AskBox {
+    background-color: #171B26;
+    border: 1px solid #2E364A;
+    border-radius: 12px;
+    padding: 8px 10px;
+    font-size: 13px;
+    color: #F9FAFB;
+}
+QTextEdit#AskBox:focus {
+    border: 1px solid #38BDF8;
+}
+QPushButton {
+    background-color: #1E2433;
+    border: 1px solid #2E364A;
+    border-radius: 10px;
+    padding: 6px 12px;
+    font-size: 12px;
+    font-weight: 600;
+    color: #E5E7EB;
+}
+QPushButton:hover {
+    background-color: #283044;
+}
+QPushButton#PrimaryBtn {
+    background-color: #2563EB;
+    border: 1px solid #3B82F6;
+    color: #FFFFFF;
+}
+QPushButton#PrimaryBtn:hover {
+    background-color: #1D4ED8;
+}
+QPushButton#MicBtn {
+    background-color: #1B2436;
+    border: 1px solid #334155;
+    border-radius: 19px;
+    font-size: 14px;
+    min-width: 38px;
+    max-width: 38px;
+    min-height: 38px;
+    max-height: 38px;
+    padding: 0px;
+}
+QPushButton#MicBtn[recording="true"] {
+    background-color: #0284C7;
+    border: 2px solid #7DD3FC;
+    color: #FFFFFF;
+}
+QPushButton#AutoBtn[active="true"] {
+    background-color: #0F3D3E;
+    border: 1px solid #14B8A6;
+    color: #5EEAD4;
+}
+QPushButton#ModeBtn {
+    background-color: transparent;
+    border: none;
+    border-radius: 8px;
+    padding: 5px 10px;
+    color: #9CA3AF;
+    font-weight: 600;
+}
+QPushButton#ModeBtn[selected="true"] {
+    background-color: #2563EB;
+    color: #FFFFFF;
+}
+QPushButton#StopBtn {
+    background-color: #991B1B;
+    border: 1px solid #EF4444;
+    color: #FFFFFF;
+}
+QPushButton#StopBtn:hover {
+    background-color: #B91C1C;
+}
+QPushButton#IconBtn {
+    background-color: transparent;
+    border: none;
+    border-radius: 8px;
+    padding: 4px 7px;
+    color: #9CA3AF;
+    font-size: 13px;
+}
+QPushButton#IconBtn:hover {
+    background-color: #23293A;
+    color: #FFFFFF;
+}
+QListWidget#StepsList {
+    background-color: #131722;
+    border: 1px solid #23293A;
+    border-radius: 10px;
+    padding: 4px;
+    font-size: 12px;
+}
+QListWidget#StepsList::item {
+    padding: 4px 6px;
+    border-radius: 6px;
+}
+QProgressBar#AudioMeter {
+    background-color: #171B26;
+    border: none;
+    border-radius: 2px;
+    max-height: 4px;
+    min-height: 4px;
+}
+QProgressBar#AudioMeter::chunk {
+    background-color: #38BDF8;
+    border-radius: 2px;
+}
+QDialog {
+    background-color: #111520;
+}
+QLineEdit, QComboBox {
+    background-color: #171B26;
+    border: 1px solid #2E364A;
+    border-radius: 8px;
+    padding: 6px 8px;
+    color: #F3F4F6;
+}
+"""
+
+
+def _exclude_from_capture(widget: QWidget) -> None:
+    """Keep Freefall's own windows invisible to Windows screen capture."""
+    if sys.platform != "win32":
+        return
+    try:
+        hwnd = int(widget.winId())
+        ctypes.WinDLL("user32", use_last_error=True).SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE)
+    except Exception:
+        pass
+
+
+def _save_windows_user_env(name: str, value: str) -> None:
+    """Persist an API key to HKCU\\Environment and update this process, never to project files."""
+    os.environ[name] = value
+    if sys.platform != "win32":
+        return
+    import winreg
+
+    with winreg.OpenKey(winreg.HKEY_CURRENT_USER, "Environment", 0, winreg.KEY_SET_VALUE) as key:
+        winreg.SetValueEx(key, name, 0, winreg.REG_SZ, value)
+    # Broadcast WM_SETTINGCHANGE so Explorer and new terminals see the update.
+    HWND_BROADCAST = 0xFFFF
+    WM_SETTINGCHANGE = 0x001A
+    ctypes.WinDLL("user32", use_last_error=True).SendMessageTimeoutW(
+        HWND_BROADCAST, WM_SETTINGCHANGE, 0, "Environment", 0x0002, 1000, None
+    )
+
+
+def _make_tray_icon() -> QIcon:
+    px = QPixmap(64, 64)
+    px.fill(Qt.GlobalColor.transparent)
+    p = QPainter(px)
+    p.setRenderHint(QPainter.RenderHint.Antialiasing)
+    p.setBrush(QColor("#111827"))
+    p.setPen(QPen(QColor("#38BDF8"), 4))
+    p.drawEllipse(6, 6, 52, 52)
+    p.setBrush(QColor("#38BDF8"))
+    p.setPen(Qt.PenStyle.NoPen)
+    p.drawEllipse(22, 22, 20, 20)
+    p.end()
+    return QIcon(px)
+
+
+def _format_step(raw: str) -> str:
+    s = raw.strip()
+    if s.startswith("open "):
+        return f"Open {s[5:].strip().strip('\"')}"
+    if s.startswith("type "):
+        return f"Type {s[5:].strip()}"
+    if s.startswith("press "):
+        return f"Press {s[6:].strip()}"
+    if s.startswith("click "):
+        return f"Click at ({s[6:].strip()})"
+    if s.startswith("double "):
+        return f"Double-click at ({s[7:].strip()})"
+    if s.startswith("scroll "):
+        return "Scroll screen"
+    if s.startswith("move "):
+        return f"Move pointer ({s[5:].strip()})"
+    return s
+
+
+class _AskTextEdit(QTextEdit):
+    submitted = Signal()
+
+    def keyPressEvent(self, event) -> None:
+        if event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter) and not (
+            event.modifiers() & Qt.KeyboardModifier.ShiftModifier
+        ):
+            event.accept()
+            self.submitted.emit()
+            return
+        super().keyPressEvent(event)
+
+
+class CompanionPill(QWidget):
+    """Compact floating top pill shown while acting or minimized."""
+
+    expand_requested = Signal()
+    stop_requested = Signal()
+    mic_toggled = Signal()
+
+    def __init__(self) -> None:
+        super().__init__(
+            None,
+            Qt.WindowType.FramelessWindowHint
+            | Qt.WindowType.WindowStaysOnTopHint
+            | Qt.WindowType.Tool,
+        )
+        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
+        self._drag_pos: QPoint | None = None
+
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(4, 4, 4, 4)
+        frame = QFrame(objectName="Pill")
+        outer.addWidget(frame)
+
+        row = QHBoxLayout(frame)
+        row.setContentsMargins(12, 6, 8, 6)
+        row.setSpacing(8)
+
+        self.dot = QLabel("●")
+        self.dot.setStyleSheet("color: #22C55E; font-size: 11px;")
+        row.addWidget(self.dot)
+
+        self.label = QLabel("Freefall · Ready")
+        self.label.setStyleSheet("font-size: 12px; font-weight: 600;")
+        row.addWidget(self.label)
+
+        self.mic_btn = QPushButton("🎙")
+        self.mic_btn.setObjectName("IconBtn")
+        self.mic_btn.setToolTip("Speak command (Ctrl+Space)")
+        self.mic_btn.clicked.connect(self.mic_toggled.emit)
+        row.addWidget(self.mic_btn)
+
+        self.stop_btn = QPushButton("Stop")
+        self.stop_btn.setObjectName("StopBtn")
+        self.stop_btn.setVisible(False)
+        self.stop_btn.clicked.connect(self.stop_requested.emit)
+        row.addWidget(self.stop_btn)
+
+        expand_btn = QPushButton("↗")
+        expand_btn.setObjectName("IconBtn")
+        expand_btn.setToolTip("Expand Freefall")
+        expand_btn.clicked.connect(self.expand_requested.emit)
+        row.addWidget(expand_btn)
+
+        self.adjustSize()
+
+    def showEvent(self, event) -> None:
+        super().showEvent(event)
+        _exclude_from_capture(self)
+        screen = QApplication.primaryScreen()
+        if screen is not None:
+            geo = screen.availableGeometry()
+            self.move(geo.center().x() - self.width() // 2, geo.top() + 14)
+
+    def set_status(self, key: str, text: str, busy: bool) -> None:
+        color = _STATE_COLORS.get(key, "#9CA3AF")
+        self.dot.setStyleSheet(f"color: {color}; font-size: 11px;")
+        self.label.setText(f"Freefall · {text}")
+        self.stop_btn.setVisible(busy)
+        self.adjustSize()
+
+    def mousePressEvent(self, event) -> None:
+        if event.button() == Qt.MouseButton.LeftButton:
+            self._drag_pos = event.globalPosition().toPoint() - self.frameGeometry().topLeft()
+
+    def mouseMoveEvent(self, event) -> None:
+        if self._drag_pos is not None and event.buttons() & Qt.MouseButton.LeftButton:
+            self.move(event.globalPosition().toPoint() - self._drag_pos)
+
+    def mouseReleaseEvent(self, event) -> None:
+        self._drag_pos = None
+
+
+class SettingsDialog(QDialog):
+    """Provider, API key, microphone, and speech preferences."""
+
+    def __init__(self, parent: QWidget, engine: FreefallEngine) -> None:
+        super().__init__(parent)
+        self.engine = engine
+        self.setWindowTitle("Freefall Settings")
+        self.setMinimumWidth(400)
+
+        cfg = load_config()
+        layout = QVBoxLayout(self)
+        layout.setSpacing(10)
+
+        layout.addWidget(QLabel("AI Provider"))
+        self.vendor_combo = QComboBox()
+        for vendor, label in [
+            ("gemini", "Google Gemini (Recommended)"),
+            ("openrouter", "OpenRouter"),
+            ("openai", "OpenAI"),
+            ("anthropic", "Anthropic Claude"),
+            ("ollama", "Ollama (Local)"),
+            ("fake", "Demo (Offline)"),
+        ]:
+            self.vendor_combo.addItem(label, vendor)
+        current_vendor = cfg.provider.partition(":")[0].lower()
+        idx = self.vendor_combo.findData(current_vendor)
+        if idx >= 0:
+            self.vendor_combo.setCurrentIndex(idx)
+        layout.addWidget(self.vendor_combo)
+
+        layout.addWidget(QLabel("Model ID (vendor:model)"))
+        self.model_edit = QLineEdit(cfg.provider)
+        layout.addWidget(self.model_edit)
+
+        def on_vendor_changed() -> None:
+            v = self.vendor_combo.currentData()
+            default_spec, key_name = _PROVIDER_DEFAULTS.get(v, ("", ""))
+            if default_spec:
+                self.model_edit.setText(default_spec)
+            self.key_label.setText(
+                f"API Key ({key_name} — saved in Windows User env)" if key_name else "No API key needed"
+            )
+            self.key_edit.setEnabled(bool(key_name))
+            self.key_edit.clear()
+            if key_name and os.environ.get(key_name):
+                self.key_edit.setPlaceholderText("Already saved (leave blank to keep)")
+            else:
+                self.key_edit.setPlaceholderText("Paste API key...")
+
+        self.key_label = QLabel("API Key")
+        layout.addWidget(self.key_label)
+        self.key_edit = QLineEdit()
+        self.key_edit.setEchoMode(QLineEdit.EchoMode.Password)
+        layout.addWidget(self.key_edit)
+        self.vendor_combo.currentIndexChanged.connect(on_vendor_changed)
+        on_vendor_changed()
+        # Preserve exact configured model on open
+        self.model_edit.setText(cfg.provider)
+
+        layout.addWidget(QLabel("Microphone Input"))
+        self.mic_combo = QComboBox()
+        for dev_id, dev_name in list_input_devices():
+            self.mic_combo.addItem(dev_name, dev_id)
+        mic_idx = self.mic_combo.findData(engine.settings.mic_device)
+        if mic_idx >= 0:
+            self.mic_combo.setCurrentIndex(mic_idx)
+        layout.addWidget(self.mic_combo)
+
+        layout.addWidget(QLabel("Voice Recognition (Speech-to-Text)"))
+        self.stt_combo = QComboBox()
+        for spec, label in [
+            ("gemini:gemini-3.1-flash-lite", "Gemini Speech-to-Text (uses GEMINI_API_KEY)"),
+            ("parakeet:v3", "Offline Parakeet v3 (local on laptop)"),
+            ("whisper:small", "Offline Whisper Small (local on laptop)"),
+            ("openai:gpt-4o-mini-transcribe", "OpenAI Whisper API (uses OPENAI_API_KEY)"),
+        ]:
+            self.stt_combo.addItem(label, spec)
+        stt_idx = self.stt_combo.findData(cfg.stt)
+        if stt_idx >= 0:
+            self.stt_combo.setCurrentIndex(stt_idx)
+        layout.addWidget(self.stt_combo)
+
+        self.speak_chk = QCheckBox("Speak answers aloud (Windows Voice)")
+        self.speak_chk.setChecked(engine.settings.speak_replies)
+        layout.addWidget(self.speak_chk)
+
+        self.confirm_chk = QCheckBox("Ask before sending, deleting, paying, or closing apps")
+        self.confirm_chk.setChecked(engine.settings.confirmations)
+        layout.addWidget(self.confirm_chk)
+
+        self.ptt_chk = QCheckBox("Global Ctrl+Space Push-to-Talk hotkey")
+        self.ptt_chk.setChecked(engine.settings.ptt_hotkey)
+        layout.addWidget(self.ptt_chk)
+
+        btns = QHBoxLayout()
+        btns.addStretch(1)
+        cancel = QPushButton("Cancel")
+        cancel.clicked.connect(self.reject)
+        save = QPushButton("Save")
+        save.setObjectName("PrimaryBtn")
+        save.clicked.connect(self._save)
+        btns.addWidget(cancel)
+        btns.addWidget(save)
+        layout.addLayout(btns)
+
+    def _save(self) -> None:
+        vendor = str(self.vendor_combo.currentData())
+        model = self.model_edit.text().strip() or _PROVIDER_DEFAULTS[vendor][0]
+        stt = str(self.stt_combo.currentData())
+        decider = f"structured:{model}" if vendor in {"gemini", "openrouter", "openai", "anthropic"} else "local"
+
+        key_val = self.key_edit.text().strip()
+        env_names = DEFAULT_KEY_ENVS.get(vendor, [])
+        if key_val and env_names:
+            _save_windows_user_env(env_names[0], key_val)
+
+        cfg_dir = Path.home() / ".config" / "freefall"
+        cfg_dir.mkdir(parents=True, exist_ok=True)
+        (cfg_dir / "config.toml").write_text(
+            f'provider = "{model}"\ndecider = "{decider}"\nstt = "{stt}"\n',
+            encoding="utf-8",
+        )
+
+        self.engine.settings.speak_replies = self.speak_chk.isChecked()
+        self.engine.settings.confirmations = self.confirm_chk.isChecked()
+        self.engine.settings.ptt_hotkey = self.ptt_chk.isChecked()
+        self.engine.settings.mic_device = self.mic_combo.currentData()
+        self.engine.reload_status()
+        self.accept()
+
+
+class SkydiveWindow(QWidget):
+    """Main floating Skydive-style Freefall companion window."""
+
+    _ptt_down_sig = Signal()
+    _ptt_up_sig = Signal()
+    _esc_twice_sig = Signal()
+    _level_sig = Signal(float)
+
+    def __init__(self) -> None:
+        super().__init__(
+            None,
+            Qt.WindowType.FramelessWindowHint | Qt.WindowType.WindowStaysOnTopHint,
+        )
+        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
+        self.setFixedWidth(420)
+
+        self._drag_pos: QPoint | None = None
+        self._busy = False
+        self._pending_confirm_id: str | None = None
+
+        self.engine = FreefallEngine()
+        self.recorder = MicRecorder()
+        self.recorder.on_level = lambda lvl: self._level_sig.emit(lvl)
+        self.pill = CompanionPill()
+        self.hotkeys = GlobalHotkeyMonitor(
+            on_ptt_down=self._ptt_down_sig.emit,
+            on_ptt_up=self._ptt_up_sig.emit,
+            on_escape_twice=self._esc_twice_sig.emit,
+            ptt_enabled=True,
+        )
+
+        self._build_ui()
+        self._wire_signals()
+        self._setup_tray()
+
+        self.hotkeys.start()
+        self.engine.reload_status()
+
+    def _build_ui(self) -> None:
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(6, 6, 6, 6)
+
+        card = QFrame(objectName="Card")
+        outer.addWidget(card)
+        root = QVBoxLayout(card)
+        root.setContentsMargins(14, 12, 14, 12)
+        root.setSpacing(10)
+
+        # Header
+        hdr = QHBoxLayout()
+        hdr.setSpacing(6)
+        self.status_dot = QLabel("●")
+        self.status_dot.setStyleSheet("color: #22C55E; font-size: 12px;")
+        hdr.addWidget(self.status_dot)
+
+        title = QLabel("Freefall")
+        title.setStyleSheet("font-size: 14px; font-weight: 700;")
+        hdr.addWidget(title)
+
+        self.status_lbl = QLabel("Ready")
+        self.status_lbl.setStyleSheet("color: #9CA3AF; font-size: 12px;")
+        hdr.addWidget(self.status_lbl)
+        hdr.addStretch(1)
+
+        self.model_badge = QLabel("Gemini")
+        self.model_badge.setStyleSheet(
+            "background-color: #1B2336; border: 1px solid #2D374E; border-radius: 8px; "
+            "padding: 2px 8px; font-size: 11px; color: #93C5FD;"
+        )
+        hdr.addWidget(self.model_badge)
+
+        settings_btn = QPushButton("⚙")
+        settings_btn.setObjectName("IconBtn")
+        settings_btn.setToolTip("Settings")
+        settings_btn.clicked.connect(self._open_settings)
+        hdr.addWidget(settings_btn)
+
+        collapse_btn = QPushButton("—")
+        collapse_btn.setObjectName("IconBtn")
+        collapse_btn.setToolTip("Collapse to floating pill")
+        collapse_btn.clicked.connect(self._collapse_to_pill)
+        hdr.addWidget(collapse_btn)
+
+        hide_btn = QPushButton("×")
+        hide_btn.setObjectName("IconBtn")
+        hide_btn.setToolTip("Hide to system tray")
+        hide_btn.clicked.connect(self.hide)
+        hdr.addWidget(hide_btn)
+        root.addLayout(hdr)
+
+        # Prompt + Mic row
+        ask_row = QHBoxLayout()
+        ask_row.setSpacing(8)
+        self.ask_box = _AskTextEdit()
+        self.ask_box.setObjectName("AskBox")
+        self.ask_box.setPlaceholderText("Ask or speak: e.g. 'Open Notepad and write hello'...")
+        self.ask_box.setFixedHeight(58)
+        self.ask_box.submitted.connect(self._on_submit_text)
+        ask_row.addWidget(self.ask_box, 1)
+
+        mic_col = QVBoxLayout()
+        mic_col.setSpacing(4)
+        self.mic_btn = QPushButton("🎙")
+        self.mic_btn.setObjectName("MicBtn")
+        self.mic_btn.setProperty("recording", "false")
+        self.mic_btn.setToolTip("Click to Speak (or hold Ctrl+Space anywhere)")
+        self.mic_btn.clicked.connect(self._toggle_mic_click)
+        mic_col.addWidget(self.mic_btn, alignment=Qt.AlignmentFlag.AlignCenter)
+
+        self.send_btn = QPushButton("Run")
+        self.send_btn.setObjectName("PrimaryBtn")
+        self.send_btn.setFixedWidth(48)
+        self.send_btn.clicked.connect(self._on_submit_text)
+        mic_col.addWidget(self.send_btn)
+        ask_row.addLayout(mic_col)
+        root.addLayout(ask_row)
+
+        # Audio level meter + voice hint
+        self.audio_meter = QProgressBar()
+        self.audio_meter.setObjectName("AudioMeter")
+        self.audio_meter.setRange(0, 100)
+        self.audio_meter.setValue(0)
+        self.audio_meter.setTextVisible(False)
+        root.addWidget(self.audio_meter)
+
+        voice_bar = QHBoxLayout()
+        voice_bar.setSpacing(8)
+        hint = QLabel("Hold <b>Ctrl+Space</b> anywhere to talk · <b>Esc×2</b> stops")
+        hint.setStyleSheet("color: #9CA3AF; font-size: 11px;")
+        voice_bar.addWidget(hint)
+        voice_bar.addStretch(1)
+
+        self.auto_btn = QPushButton("Auto Voice: Off")
+        self.auto_btn.setObjectName("AutoBtn")
+        self.auto_btn.setCheckable(True)
+        self.auto_btn.setProperty("active", "false")
+        self.auto_btn.setToolTip("Continuously listen for voice commands without pressing Ctrl+Space")
+        self.auto_btn.toggled.connect(self._on_handsfree_toggled)
+        voice_bar.addWidget(self.auto_btn)
+        root.addLayout(voice_bar)
+
+        # Mode segmented bar
+        mode_frame = QFrame(objectName="SubCard")
+        mode_row = QHBoxLayout(mode_frame)
+        mode_row.setContentsMargins(4, 4, 4, 4)
+        mode_row.setSpacing(4)
+        self._mode_buttons: dict[str, QPushButton] = {}
+        for mode_key, label in [
+            ("drive", "Act (Drive)"),
+            ("dry-run", "Dry-run"),
+            ("guide", "Guide"),
+        ]:
+            btn = QPushButton(label)
+            btn.setObjectName("ModeBtn")
+            btn.setProperty("selected", "true" if mode_key == "drive" else "false")
+            btn.clicked.connect(lambda _=False, m=mode_key: self._set_mode(m))
+            mode_row.addWidget(btn, 1)
+            self._mode_buttons[mode_key] = btn
+        root.addWidget(mode_frame)
+
+        # Inline confirmation card
+        self.confirm_card = QFrame(objectName="ConfirmCard")
+        self.confirm_card.setVisible(False)
+        c_layout = QVBoxLayout(self.confirm_card)
+        c_layout.setContentsMargins(10, 8, 10, 8)
+        c_layout.setSpacing(6)
+        self.confirm_title = QLabel("Approve action?")
+        self.confirm_title.setStyleSheet("font-weight: 700; font-size: 12px; color: #FDA4AF;")
+        self.confirm_title.setWordWrap(True)
+        c_layout.addWidget(self.confirm_title)
+        self.confirm_reason = QLabel("")
+        self.confirm_reason.setStyleSheet("font-size: 11px; color: #E5E7EB;")
+        self.confirm_reason.setWordWrap(True)
+        c_layout.addWidget(self.confirm_reason)
+        c_btns = QHBoxLayout()
+        c_btns.addStretch(1)
+        deny_btn = QPushButton("Cancel")
+        deny_btn.clicked.connect(lambda: self._answer_confirm(False))
+        allow_btn = QPushButton("Allow")
+        allow_btn.setObjectName("PrimaryBtn")
+        allow_btn.clicked.connect(lambda: self._answer_confirm(True))
+        c_btns.addWidget(deny_btn)
+        c_btns.addWidget(allow_btn)
+        c_layout.addLayout(c_btns)
+        root.addWidget(self.confirm_card)
+
+        # Answer card
+        self.answer_card = QFrame(objectName="SubCard")
+        self.answer_card.setVisible(False)
+        a_layout = QVBoxLayout(self.answer_card)
+        a_layout.setContentsMargins(10, 8, 10, 8)
+        self.answer_lbl = QLabel("")
+        self.answer_lbl.setWordWrap(True)
+        self.answer_lbl.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        self.answer_lbl.setStyleSheet("font-size: 12.5px; color: #F9FAFB;")
+        a_layout.addWidget(self.answer_lbl)
+        root.addWidget(self.answer_card)
+
+        # Steps feed
+        self.steps_list = QListWidget()
+        self.steps_list.setObjectName("StepsList")
+        self.steps_list.setFixedHeight(120)
+        self.steps_list.setVisible(False)
+        root.addWidget(self.steps_list)
+
+        # Footer
+        foot = QHBoxLayout()
+        self.stop_btn = QPushButton("Stop (Esc ×2)")
+        self.stop_btn.setObjectName("StopBtn")
+        self.stop_btn.setVisible(False)
+        self.stop_btn.clicked.connect(self._on_stop)
+        foot.addWidget(self.stop_btn)
+        foot.addStretch(1)
+        clear_btn = QPushButton("Clear")
+        clear_btn.setObjectName("IconBtn")
+        clear_btn.clicked.connect(self._clear_feed)
+        foot.addWidget(clear_btn)
+        root.addLayout(foot)
+
+        QShortcut(QKeySequence("Escape"), self, activated=self._on_escape_key)
+
+    def _wire_signals(self) -> None:
+        self._ptt_down_sig.connect(self._on_ptt_down)
+        self._ptt_up_sig.connect(self._on_ptt_up)
+        self._esc_twice_sig.connect(self._on_stop)
+        self._level_sig.connect(self._on_audio_level)
+
+        self.engine.status_changed.connect(self._on_status_changed)
+        self.engine.transcript_ready.connect(self._on_transcript)
+        self.engine.step_added.connect(self._on_step)
+        self.engine.answer_ready.connect(self._on_answer)
+        self.engine.confirm_requested.connect(self._on_confirm_requested)
+        self.engine.task_finished.connect(self._on_task_finished)
+        self.engine.audio_level.connect(self._on_audio_level)
+        self.engine.config_updated.connect(self._on_config_updated)
+
+        self.pill.expand_requested.connect(self._expand_from_pill)
+        self.pill.stop_requested.connect(self._on_stop)
+        self.pill.mic_toggled.connect(self._toggle_mic_click)
+
+    def _setup_tray(self) -> None:
+        self.tray = QSystemTrayIcon(_make_tray_icon(), self)
+        self.tray.setToolTip("Freefall for Windows")
+        menu = QMenu()
+        act_show = QAction("Open Freefall", self)
+        act_show.triggered.connect(self._expand_from_pill)
+        act_settings = QAction("Settings", self)
+        act_settings.triggered.connect(self._open_settings)
+        act_quit = QAction("Quit Freefall", self)
+        act_quit.triggered.connect(self._quit_app)
+        menu.addAction(act_show)
+        menu.addAction(act_settings)
+        menu.addSeparator()
+        menu.addAction(act_quit)
+        self.tray.setContextMenu(menu)
+        self.tray.activated.connect(self._on_tray_activated)
+        self.tray.show()
+
+    def _on_tray_activated(self, reason) -> None:
+        if reason == QSystemTrayIcon.ActivationReason.Trigger:
+            if self.isVisible():
+                self.hide()
+            else:
+                self._expand_from_pill()
+
+    def showEvent(self, event) -> None:
+        super().showEvent(event)
+        _exclude_from_capture(self)
+        screen = QApplication.primaryScreen()
+        if screen is not None and not self.property("_placed"):
+            self.setProperty("_placed", True)
+            geo = screen.availableGeometry()
+            self.adjustSize()
+            self.move(geo.right() - self.width() - 22, geo.bottom() - self.height() - 22)
+
+    def _set_mode(self, mode: str) -> None:
+        self.engine.settings.mode = mode
+        for key, btn in self._mode_buttons.items():
+            btn.setProperty("selected", "true" if key == mode else "false")
+            btn.style().unpolish(btn)
+            btn.style().polish(btn)
+
+    def _on_config_updated(self, provider: str, _stt: str) -> None:
+        short = provider.split(":", 1)[-1]
+        if len(short) > 26:
+            short = short[:24] + "…"
+        self.model_badge.setText(short)
+        self.hotkeys.ptt_enabled = self.engine.settings.ptt_hotkey
+
+    def _on_status_changed(self, key: str, label: str) -> None:
+        color = _STATE_COLORS.get(key, "#9CA3AF")
+        self.status_dot.setStyleSheet(f"color: {color}; font-size: 12px;")
+        self.status_lbl.setText(label)
+        busy = key in {"thinking", "acting", "paused"}
+        self._busy = busy
+        self.stop_btn.setVisible(busy)
+        self.pill.set_status(key, label, busy)
+        if key == "acting" and self.isVisible():
+            # Tuck cleanly into the top pill while Drive interacts with your apps.
+            self.hide()
+            self.pill.show()
+
+    def _on_audio_level(self, level: float) -> None:
+        self.audio_meter.setValue(int(max(0.0, min(1.0, level)) * 100))
+
+    def _on_ptt_down(self) -> None:
+        if self.recorder.recording or self.auto_btn.isChecked():
+            return
+        try:
+            self.recorder.start(device=self.engine.settings.mic_device)
+            self._set_mic_visual(True)
+            self._on_status_changed("listening", "Listening (release to run)...")
+        except Exception as exc:
+            self._add_step_item(f"✕ Mic unavailable: {exc}", "#FCA5A5")
+
+    def _on_ptt_up(self) -> None:
+        if not self.recorder.recording:
+            return
+        pcm, rate = self.recorder.stop()
+        self._set_mic_visual(False)
+        self._clear_feed_for_new_run()
+        self.engine.submit_audio(pcm, rate)
+
+    def _toggle_mic_click(self) -> None:
+        if self.recorder.recording:
+            self._on_ptt_up()
+        else:
+            if self.auto_btn.isChecked():
+                self.auto_btn.setChecked(False)
+            self._on_ptt_down()
+
+    def _set_mic_visual(self, active: bool) -> None:
+        self.mic_btn.setProperty("recording", "true" if active else "false")
+        self.mic_btn.style().unpolish(self.mic_btn)
+        self.mic_btn.style().polish(self.mic_btn)
+        if not active:
+            self.audio_meter.setValue(0)
+
+    def _on_handsfree_toggled(self, checked: bool) -> None:
+        self.auto_btn.setText("Auto Voice: On" if checked else "Auto Voice: Off")
+        self.auto_btn.setProperty("active", "true" if checked else "false")
+        self.auto_btn.style().unpolish(self.auto_btn)
+        self.auto_btn.style().polish(self.auto_btn)
+        self.engine.set_handsfree(checked)
+
+    def _on_submit_text(self) -> None:
+        text = self.ask_box.toPlainText().strip()
+        if not text:
+            return
+        self._clear_feed_for_new_run()
+        self._add_step_item(f"You: {text}", "#93C5FD")
+        self.ask_box.clear()
+        self.engine.submit_text(text)
+
+    def _on_transcript(self, text: str) -> None:
+        self.ask_box.setPlainText(text)
+        self._add_step_item(f"🎙 You: {text}", "#7DD3FC")
+
+    def _on_step(self, kind: str, msg: str, status: str) -> None:
+        if kind == "step":
+            self._add_step_item(f"▸ {_format_step(msg)}", "#E5E7EB")
+        elif kind == "preview":
+            self._add_step_item(f"  would run: {msg}", "#9CA3AF")
+        elif kind == "error" or kind == "stop":
+            self._add_step_item(f"✕ {msg}", "#FCA5A5")
+        else:
+            self._add_step_item(msg, "#D1D5DB")
+
+    def _on_answer(self, text: str) -> None:
+        self.answer_lbl.setText(text)
+        self.answer_card.setVisible(True)
+        self.adjustSize()
+
+    def _on_confirm_requested(self, req_id: str, cmd_desc: str, reason: str) -> None:
+        self._pending_confirm_id = req_id
+        self.confirm_title.setText(f"Allow: {cmd_desc}?")
+        self.confirm_reason.setText(reason)
+        self.confirm_card.setVisible(True)
+        self._expand_from_pill()
+        self.raise_()
+        self.activateWindow()
+
+    def _answer_confirm(self, allow: bool) -> None:
+        req_id = self._pending_confirm_id
+        self._pending_confirm_id = None
+        self.confirm_card.setVisible(False)
+        self.adjustSize()
+        if req_id:
+            self.engine.answer_confirmation(req_id, allow)
+
+    def _on_task_finished(self, ok: bool, summary: str) -> None:
+        if self.confirm_card.isVisible():
+            self.confirm_card.setVisible(False)
+            self._pending_confirm_id = None
+        if ok:
+            self._add_step_item(f"✓ {summary or 'Done'}", "#86EFAC")
+        else:
+            self._add_step_item(f"✕ {summary}", "#FCA5A5")
+        if self.pill.isVisible():
+            QTimer.singleShot(350, self._expand_from_pill)
+
+    def _on_stop(self) -> None:
+        if self.recorder.recording:
+            self.recorder.stop()
+            self._set_mic_visual(False)
+        self.engine.stop_current()
+
+    def _on_escape_key(self) -> None:
+        if self.confirm_card.isVisible():
+            self._answer_confirm(False)
+        elif self._busy:
+            self._on_stop()
+
+    def _clear_feed_for_new_run(self) -> None:
+        self.answer_card.setVisible(False)
+        self.answer_lbl.clear()
+        self.steps_list.clear()
+        self.steps_list.setVisible(True)
+        self.adjustSize()
+
+    def _clear_feed(self) -> None:
+        self.answer_card.setVisible(False)
+        self.answer_lbl.clear()
+        self.steps_list.clear()
+        self.steps_list.setVisible(False)
+        self.adjustSize()
+
+    def _add_step_item(self, text: str, color: str) -> None:
+        self.steps_list.setVisible(True)
+        item = QListWidgetItem(text)
+        item.setForeground(QColor(color))
+        self.steps_list.addItem(item)
+        self.steps_list.scrollToBottom()
+        self.adjustSize()
+
+    def _collapse_to_pill(self) -> None:
+        self.hide()
+        self.pill.show()
+
+    def _expand_from_pill(self) -> None:
+        self.pill.hide()
+        self.show()
+        self.raise_()
+        self.activateWindow()
+
+    def _open_settings(self) -> None:
+        dlg = SettingsDialog(self, self.engine)
+        dlg.exec()
+
+    def _quit_app(self) -> None:
+        self.hotkeys.stop()
+        self.recorder.stop()
+        self.engine.shutdown()
+        self.tray.hide()
+        QApplication.quit()
+
+    def mousePressEvent(self, event) -> None:
+        if event.button() == Qt.MouseButton.LeftButton:
+            self._drag_pos = event.globalPosition().toPoint() - self.frameGeometry().topLeft()
+
+    def mouseMoveEvent(self, event) -> None:
+        if self._drag_pos is not None and event.buttons() & Qt.MouseButton.LeftButton:
+            self.move(event.globalPosition().toPoint() - self._drag_pos)
+
+    def mouseReleaseEvent(self, event) -> None:
+        self._drag_pos = None
+
+
+def run_app() -> int:
+    app = QApplication.instance() or QApplication(sys.argv)
+    app.setQuitOnLastWindowClosed(False)
+    app.setStyleSheet(_APP_QSS)
+    app.setFont(QFont("Segoe UI", 10))
+    win = SkydiveWindow()
+    win.show()
+    return app.exec()
