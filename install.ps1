@@ -264,9 +264,21 @@ if (-not $SkipShortcuts) {
     $sc.TargetPath = $pythonw
     $sc.Arguments = "-I -B -m freefall.gui"
     $sc.WorkingDirectory = $InstallDir
-    $sc.Description = "Freefall - Voice & Screen AI Companion"
+    $sc.Hotkey = "Ctrl+Alt+F"
+    $sc.Description = "Freefall - Voice & Screen AI Companion (Ctrl+Alt+F)"
     $sc.Save()
-    Write-Host "Created shortcut: $lnk"
+    Write-Host "Created shortcut: $lnk (Hotkey: Ctrl+Alt+F)"
+  }
+  $startupDir = [Environment]::GetFolderPath("Startup")
+  if ($startupDir) {
+    $startupLnk = Join-Path $startupDir "Freefall.lnk"
+    $sc = $ws.CreateShortcut($startupLnk)
+    $sc.TargetPath = $pythonw
+    $sc.Arguments = "-I -B -m freefall.gui --tray"
+    $sc.WorkingDirectory = $InstallDir
+    $sc.Description = "Start Freefall quietly in System Tray for instant Ctrl+Space voice access"
+    $sc.Save()
+    Write-Host "Created Startup shortcut: $startupLnk"
   }
 }
 
@@ -275,9 +287,8 @@ if ($Provider) {
   $cfgDir = Join-Path $env:USERPROFILE ".config\freefall"
   $cfgFile = Join-Path $cfgDir "config.toml"
   New-Item -ItemType Directory -Force -Path $cfgDir | Out-Null
-  $cfgLines = @("provider = `"$Provider`"")
+  $cfgLines = @("provider = `"$Provider`"", "decider = `"local`"")
   if ($Provider -like "gemini:*") {
-    $cfgLines += "decider = `"structured:$Provider`""
     $cfgLines += "stt = `"$Provider`""
   }
   [IO.File]::WriteAllText($cfgFile, ($cfgLines -join "`n") + "`n", [Text.Encoding]::UTF8)

@@ -50,6 +50,21 @@ _APP_ALIASES: dict[str, str] = {
     "obs": "obs64.exe",
 }
 
+_WEB_ALIASES: dict[str, str] = {
+    "youtube": "https://www.youtube.com",
+    "google": "https://www.google.com",
+    "gmail": "https://mail.google.com",
+    "github": "https://github.com",
+    "chatgpt": "https://chatgpt.com",
+    "gemini": "https://gemini.google.com",
+    "whatsapp": "https://web.whatsapp.com",
+    "linkedin": "https://www.linkedin.com",
+    "maps": "https://maps.google.com",
+    "google maps": "https://maps.google.com",
+    "drive": "https://drive.google.com",
+    "google drive": "https://drive.google.com",
+}
+
 _FOLDER_ALIASES: dict[str, Path] = {
     "downloads": Path.home() / "Downloads",
     "download": Path.home() / "Downloads",
@@ -167,6 +182,12 @@ def open_target(raw_name: str) -> str:
     if lnk is not None:
         os.startfile(str(lnk))  # noqa: S606
         return lnk.stem
+
+    # 6. Well-known web destinations ("Open YouTube", "Open Google", etc.)
+    web_url = _WEB_ALIASES.get(raw_key) or _WEB_ALIASES.get(key)
+    if web_url:
+        os.startfile(web_url)  # noqa: S606
+        return web_url
 
     raise ValueError(f"could not find Windows app, folder, or URL: {name!r}")
 

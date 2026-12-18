@@ -119,12 +119,15 @@ freefall doctor
   </picture>
 </p>
 
-### 1. Desktop App (Recommended — Skydive-Style Floating Companion)
-Double-click **Freefall** on your Desktop or Start Menu (or run `freefall-app` in PowerShell). It opens a sleek, always-on-top floating companion card with **no Command Prompt window** (and automatically hides itself from screen capture):
+### 1. Desktop App (Recommended — Light Skydive-Style Floating Companion)
+Double-click **Freefall** on your Desktop or Start Menu — or press **`Ctrl + Alt + F`** anywhere in Windows (and Freefall starts quietly in your System Tray on login):
 
-- **Speak anytime**: Click the **🎙 Mic** button, hold **`Ctrl+Space`** anywhere in Windows and release to execute immediately, or toggle **Auto Voice: On** for continuous hands-free commands.
-- **Act (Drive), Dry-run, or Guide**: Default **Act (Drive)** mode executes real clicks, typing, app launches (`open Notepad`, `open Downloads`, `open youtube.com`), and shortcuts while tucking into a compact top pill.
-- **Inline safety approvals & instant stop**: Risky actions (sending messages, deleting, payments, closing apps) pop an **Allow / Cancel** prompt; pressing **`Esc` twice** or moving your mouse/typing stops execution at once.
+- **Run without opening the window**:
+  - **Hold `Ctrl + Space`** anywhere, speak a command (like *"Open Notepad"*), and release to run immediately.
+  - **Tap `Ctrl + Shift + Space`** anywhere to speak once — it automatically detects when you stop talking and executes right away.
+  - Or toggle **Auto Voice: On** inside the card for continuous hands-free commands.
+- **Instant Local Execution (~15 ms)**: Commands like *"Open Notepad"*, *"Open YouTube"*, *"Open Downloads"*, *"Scroll down"*, and *"Next tab"* execute immediately without waiting for cloud round-trips.
+- **Smart Permissions**: Routine opens, clicks, and typing run automatically with zero popups — confirmation prompts appear **only** for critical actions (deleting files, closing apps, payments, or credentials). Pressing **`Esc` twice** stops everything at once.
 
 ### 2. Native Windows Client (`freefall-windows`)
 ```powershell

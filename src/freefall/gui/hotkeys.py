@@ -1,16 +1,17 @@
-"""Global Windows hotkeys (Ctrl+Space push-to-talk, Esc x2 stop) and live microphone capture."""
+"""Global Windows hotkeys (Ctrl+Space hold PTT, Ctrl+Shift+Space quick voice, Esc x2 stop) and mic capture."""
 
 from __future__ import annotations
 
 import array
 import ctypes
 import math
-import queue
 import sys
 import threading
 import time
 from ctypes import wintypes
 from typing import Callable
+
+from ..audio.sources import resample
 
 if sys.platform == "win32":
     WH_KEYBOARD_LL = 13
@@ -24,10 +25,8 @@ if sys.platform == "win32":
     VK_CONTROL = 0x11
     VK_LCONTROL = 0xA2
     VK_RCONTROL = 0xA3
-    VK_SHIFT = 0x10
     VK_LSHIFT = 0xA0
     VK_RSHIFT = 0xA1
-    VK_MENU = 0x12
     VK_LMENU = 0xA4
     VK_RMENU = 0xA5
     LLKHF_INJECTED = 0x10
@@ -47,20 +46,23 @@ if sys.platform == "win32":
 
 
 class GlobalHotkeyMonitor:
-    """Listen-only Windows keyboard hook for Ctrl+Space PTT and Esc x2 stop.
-
-    Always forwards every event via CallNextHookEx and ignores injected events.
+    """Listen-only Windows keyboard hook:
+    - Hold Ctrl+Space -> Push-to-Talk (release to run immediately)
+    - Tap Ctrl+Shift+Space -> One-shot hands-free voice command (auto-stops on silence)
+    - Esc x2 within 1 s -> Emergency stop
     """
 
     def __init__(
         self,
         on_ptt_down: Callable[[], None] | None = None,
         on_ptt_up: Callable[[], None] | None = None,
+        on_quick_voice: Callable[[], None] | None = None,
         on_escape_twice: Callable[[], None] | None = None,
         ptt_enabled: bool = True,
     ) -> None:
         self.on_ptt_down = on_ptt_down
         self.on_ptt_up = on_ptt_up
+        self.on_quick_voice = on_quick_voice
         self.on_escape_twice = on_escape_twice
         self.ptt_enabled = ptt_enabled
         self._thread: threading.Thread | None = None
@@ -68,6 +70,7 @@ class GlobalHotkeyMonitor:
         self._ready = threading.Event()
         self._stop = threading.Event()
         self._ptt_active = False
+        self._quick_latch = False
         self._ctrl_down = False
         self._last_esc = 0.0
         self.error: str | None = None
@@ -144,8 +147,16 @@ class GlobalHotkeyMonitor:
                                     self.on_ptt_up()
                         elif vk == VK_SPACE and self.ptt_enabled:
                             ctrl_held = self._ctrl_down or is_down(VK_LCONTROL) or is_down(VK_RCONTROL)
+                            shift_held = is_down(VK_LSHIFT) or is_down(VK_RSHIFT)
                             alt_held = is_down(VK_LMENU) or is_down(VK_RMENU)
-                            if down and ctrl_held and not alt_held and not self._ptt_active:
+                            if down and ctrl_held and shift_held and not alt_held:
+                                if not self._quick_latch:
+                                    self._quick_latch = True
+                                    if self.on_quick_voice:
+                                        self.on_quick_voice()
+                            elif up and self._quick_latch:
+                                self._quick_latch = False
+                            elif down and ctrl_held and not shift_held and not alt_held and not self._ptt_active:
                                 self._ptt_active = True
                                 if self.on_ptt_down:
                                     self.on_ptt_down()
@@ -183,11 +194,26 @@ class GlobalHotkeyMonitor:
             user32.UnhookWindowsHookEx(hook)
 
 
-class MicRecorder:
-    """Thread-safe 16 kHz mono PCM16 microphone recorder with live RMS level."""
+def normalize_mic_pcm(pcm: bytes) -> bytes:
+    """Apply gentle automatic gain to quiet laptop microphone recordings without clipping."""
+    if len(pcm) < 4:
+        return pcm
+    samples = array.array("h")
+    samples.frombytes(pcm)
+    peak = max((abs(s) for s in samples), default=0)
+    if peak < 150 or peak >= 8000:
+        return pcm
+    gain = min(6.0, 16000.0 / peak)
+    boosted = array.array("h", (max(-32767, min(32767, int(s * gain))) for s in samples))
+    return boosted.tobytes()
 
-    def __init__(self, sample_rate: int = 16000) -> None:
-        self.sample_rate = sample_rate
+
+class MicRecorder:
+    """Thread-safe mono PCM16 microphone recorder with 48 kHz fallback and live RMS level."""
+
+    def __init__(self, target_rate: int = 16000) -> None:
+        self.target_rate = target_rate
+        self._capture_rate = target_rate
         self.device: int | None = None
         self._stream = None
         self._chunks: list[bytes] = []
@@ -218,22 +244,31 @@ class MicRecorder:
                 samples.frombytes(raw)
                 if samples:
                     rms = math.sqrt(sum(s * s for s in samples) / len(samples)) / 32768.0
-                    self.on_level(min(1.0, rms * 5.0))
+                    self.on_level(min(1.0, rms * 6.0))
 
-        self._stream = sd.RawInputStream(
-            samplerate=self.sample_rate,
-            channels=1,
-            dtype="int16",
-            blocksize=int(self.sample_rate * 0.03),
-            device=self.device,
-            callback=cb,
-        )
-        self._stream.start()
-        self._recording = True
+        last_err: Exception | None = None
+        for rate in (self.target_rate, 48000, 44100):
+            try:
+                stream = sd.RawInputStream(
+                    samplerate=rate,
+                    channels=1,
+                    dtype="int16",
+                    blocksize=int(rate * 0.03),
+                    device=self.device,
+                    callback=cb,
+                )
+                stream.start()
+                self._stream = stream
+                self._capture_rate = rate
+                self._recording = True
+                return
+            except Exception as exc:
+                last_err = exc
+        raise RuntimeError(f"Could not open microphone: {last_err}")
 
     def stop(self) -> tuple[bytes, int]:
         if not self._recording:
-            return b"", self.sample_rate
+            return b"", self.target_rate
         self._recording = False
         stream = self._stream
         self._stream = None
@@ -248,7 +283,9 @@ class MicRecorder:
             self._chunks.clear()
         if self.on_level is not None:
             self.on_level(0.0)
-        return pcm, self.sample_rate
+        if self._capture_rate != self.target_rate and pcm:
+            pcm = resample(pcm, self._capture_rate, self.target_rate)
+        return normalize_mic_pcm(pcm), self.target_rate
 
 
 def list_input_devices() -> list[tuple[int | None, str]]:
@@ -260,8 +297,7 @@ def list_input_devices() -> list[tuple[int | None, str]]:
         for idx, dev in enumerate(sd.query_devices()):
             if int(dev.get("max_input_channels", 0)) > 0:
                 name = str(dev.get("name", f"Device {idx}"))
-                hostapi = dev.get("hostapi")
-                if hostapi == 0:  # MME primary list keeps names clean without duplicates
+                if dev.get("hostapi") == 0:
                     devices.append((idx, name))
         if len(devices) == 1:
             for idx, dev in enumerate(sd.query_devices()):

@@ -13,7 +13,8 @@ $BinDir = Join-Path $InstallDir "bin"
 
 foreach ($lnk in @(
   (Join-Path ([Environment]::GetFolderPath("Programs")) "Freefall.lnk"),
-  (Join-Path ([Environment]::GetFolderPath("Desktop")) "Freefall.lnk")
+  (Join-Path ([Environment]::GetFolderPath("Desktop")) "Freefall.lnk"),
+  (Join-Path ([Environment]::GetFolderPath("Startup")) "Freefall.lnk")
 )) {
   if (Test-Path -LiteralPath $lnk) {
     Remove-Item -LiteralPath $lnk -Force

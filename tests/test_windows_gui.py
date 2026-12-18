@@ -119,3 +119,52 @@ def test_gui_engine_runs_fake_demo_dry_run(monkeypatch, tmp_path):
     eng.shutdown()
     assert done and done[0][0] is True
     assert answers
+
+
+def test_smart_permissions_only_prompts_on_critical_verdicts():
+    from freefall.gui.engine import _needs_user_popup
+    from freefall.safety.gate import CLOSE_REASON, Verdict
+
+    assert _needs_user_popup(Verdict("confirm", "the focused element is unknown", 0.0), True) is False
+    assert _needs_user_popup(Verdict("confirm", "multiline text presses Return", 0.2), True) is False
+    assert _needs_user_popup(Verdict("confirm", "deletes: shift+forwarddelete", 0.9), True) is True
+    assert _needs_user_popup(Verdict("confirm", f"{CLOSE_REASON}: alt+f4", 0.5), True) is True
+    assert _needs_user_popup(Verdict("confirm", "sends payment", 0.85), True) is True
+
+
+def test_normalize_mic_pcm_boosts_quiet_audio_safely():
+    import array
+
+    from freefall.gui.hotkeys import normalize_mic_pcm
+
+    quiet = array.array("h", [300, -300, 500, -500] * 10).tobytes()
+    out = normalize_mic_pcm(quiet)
+    out_arr = array.array("h")
+    out_arr.frombytes(out)
+    assert max(abs(x) for x in out_arr) > 2000
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows GUI instant open test")
+def test_gui_engine_instant_open_notepad_skips_brain(monkeypatch):
+    pytest.importorskip("PySide6")
+    monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
+    opened = []
+    monkeypatch.setattr("freefall.gui.engine.open_target", lambda name: (opened.append(name), name)[1])
+
+    from PySide6.QtCore import QTimer
+    from PySide6.QtWidgets import QApplication
+
+    from freefall.gui.engine import FreefallEngine
+
+    app = QApplication.instance() or QApplication([])
+    eng = FreefallEngine()
+    eng.settings.speak_replies = False
+    eng.settings.mode = "drive"
+    done = []
+    eng.task_finished.connect(lambda ok, s: (done.append((ok, s)), app.quit()))
+    QTimer.singleShot(5000, app.quit)
+    eng.submit_text("Open Notepad.")
+    app.exec()
+    eng.shutdown()
+    assert opened == ["Notepad"]
+    assert done == [(True, "Opened Notepad")]
