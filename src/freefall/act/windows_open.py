@@ -15,15 +15,18 @@ from urllib.parse import quote_plus
 
 from ..open_links import instant_link, link_error
 
-_NON_ALNUM = re.compile(r"[^a-z0-9]+")
+_NON_ALNUM = re.compile(r"[^a-z0-9\u0900-\u097F\u0A80-\u0AFF]+")
 
-# Friendly app names mapped to safe Windows executables or URI schemes.
+# Friendly app names (English + Hindi/Devanagari transliterations) -> Windows executable / URI / canonical name.
 _APP_ALIASES: dict[str, str] = {
     "notepad": "notepad.exe",
+    "नोटपैड": "notepad.exe",
     "calculator": "calc.exe",
     "calc": "calc.exe",
+    "कैलकुलेटर": "calc.exe",
     "paint": "mspaint.exe",
     "mspaint": "mspaint.exe",
+    "पेंट": "mspaint.exe",
     "fileexplorer": "explorer.exe",
     "explorer": "explorer.exe",
     "taskmanager": "taskmgr.exe",
@@ -38,8 +41,11 @@ _APP_ALIASES: dict[str, str] = {
     "snippingtool": "snippingtool.exe",
     "edge": "msedge.exe",
     "microsoftedge": "msedge.exe",
+    "एज": "msedge.exe",
     "chrome": "chrome.exe",
     "googlechrome": "chrome.exe",
+    "क्रोम": "chrome.exe",
+    "गूगलक्रोम": "chrome.exe",
     "firefox": "firefox.exe",
     "brave": "brave.exe",
     "word": "winword.exe",
@@ -48,9 +54,28 @@ _APP_ALIASES: dict[str, str] = {
     "microsoftexcel": "excel.exe",
     "powerpoint": "powerpnt.exe",
     "outlook": "outlook.exe",
-    "vscode": "code",
-    "visualstudiocode": "code",
     "obs": "obs64.exe",
+}
+
+# Canonical names (for Devanagari / phonetic / short spoken app names matched against the installed catalog)
+_SPOKEN_CANONICAL: dict[str, str] = {
+    "vscode": "visualstudiocode",
+    "code": "visualstudiocode",
+    "visualstudiocode": "visualstudiocode",
+    "विजुअलस्टूडियोकोड": "visualstudiocode",
+    "वीएसकोड": "visualstudiocode",
+    "विज़ुअलस्टूडियोकोड": "visualstudiocode",
+    "ytmusic": "youtubemusic",
+    "यूट्यूबम्यूजिक": "youtubemusic",
+    "एंटीग्रेविटी": "antigravity",
+    "एन्टीग्रेविटी": "antigravity",
+    "एंटीग्रेविटीआइडिई": "antigravityide",
+    "एंटीग्रेविटीआईडीई": "antigravityide",
+    "व्हाट्सएप": "whatsapp",
+    "स्पॉटिफाई": "spotify",
+    "कैनवा": "canva",
+    "आर्डिनो": "arduinoide",
+    "arduino": "arduinoide",
 }
 
 _FOLDER_ALIASES: dict[str, Path] = {
@@ -68,8 +93,10 @@ _FOLDER_ALIASES: dict[str, Path] = {
 
 _WEB_ALIASES: dict[str, str] = {
     "youtube": "https://www.youtube.com",
+    "यूट्यूब": "https://www.youtube.com",
     "youtubemusic": "https://music.youtube.com",
     "google": "https://www.google.com",
+    "गूगल": "https://www.google.com",
     "gmail": "https://mail.google.com",
     "github": "https://github.com",
     "chatgpt": "https://chatgpt.com",
@@ -87,9 +114,9 @@ _WEB_ALIASES: dict[str, str] = {
 
 
 def norm_app_name(name: str) -> str:
-    """Normalize an app name by stripping spaces, hyphens, dots, and .exe/.lnk suffixes."""
+    """Normalize an app name (ASCII + Devanagari + Gujarati), stripping separators and suffixes."""
     s = name.strip().lower()
-    for suffix in (".exe", ".lnk", ".app"):
+    for suffix in (".exe", ".lnk", ".app", ".cmd"):
         if s.endswith(suffix):
             s = s[: -len(suffix)]
     return _NON_ALNUM.sub("", s)
@@ -114,7 +141,7 @@ class OpenResolution:
 
 
 class _AppCatalog:
-    """In-memory index of installed Windows apps (StartApps, Start Menu, Local Programs, aliases)."""
+    """In-memory index of all installed Windows apps (StartApps, Start Menu, Local Programs, Program Files)."""
 
     def __init__(self) -> None:
         self._lock = threading.Lock()
@@ -169,11 +196,19 @@ class _AppCatalog:
             except OSError:
                 continue
 
-        # 2. Local Programs (%LOCALAPPDATA%\Programs\<App>\<App>.exe)
-        local_prog = Path(os.environ.get("LOCALAPPDATA", "")) / "Programs"
-        if local_prog.is_dir():
+        # 2. Local Programs & Program Files (.exe only — never .cmd scripts)
+        prog_dirs: list[Path] = []
+        if lp := os.environ.get("LOCALAPPDATA"):
+            prog_dirs.append(Path(lp) / "Programs")
+        for pf_env in ("ProgramFiles", "ProgramFiles(x86)"):
+            if pf := os.environ.get(pf_env):
+                prog_dirs.append(Path(pf))
+
+        for base_dir in prog_dirs:
+            if not base_dir.is_dir():
+                continue
             try:
-                for sub in local_prog.iterdir():
+                for sub in base_dir.iterdir():
                     if not sub.is_dir():
                         continue
                     folder_norm = norm_app_name(sub.name)
@@ -181,8 +216,12 @@ class _AppCatalog:
                         stem_low = exe.stem.lower()
                         if stem_low.startswith("unins") or "uninstall" in stem_low or "update" in stem_low:
                             continue
-                        # Prefer executable matching folder name, or keep name cleanly
-                        add(sub.name if norm_app_name(exe.stem) == folder_norm else exe.stem, "exe", str(exe))
+                        # Register both folder name ("Microsoft VS Code" / "antigravity") and exe stem ("Code")
+                        if norm_app_name(exe.stem) == folder_norm:
+                            add(sub.name, "exe", str(exe))
+                        else:
+                            add(sub.name, "exe", str(exe))
+                            add(exe.stem, "exe", str(exe))
             except OSError:
                 pass
 
@@ -228,6 +267,27 @@ def warm_app_catalog() -> None:
         _CATALOG.refresh_async()
 
 
+def list_installed_apps(limit: int = 80) -> list[str]:
+    """Return sorted human-readable names of installed Windows apps for the planner prompt."""
+    if sys.platform != "win32":
+        return []
+    apps = _CATALOG.ensure_loaded(include_start_apps=True)
+    seen: set[str] = set()
+    names: list[str] = []
+    # Prioritize user-facing shortcuts/StartApps/LocalPrograms over noisy system helpers
+    priority = {"lnk": 0, "appid": 1, "exe": 2, "uri": 3}
+    for a in sorted(apps, key=lambda x: (priority.get(x.kind, 9), x.name.lower())):
+        low = a.name.lower()
+        if any(skip in low for skip in ("setup", "installer", "redistributable", "documentation", "release notes")):
+            continue
+        if low not in seen:
+            seen.add(low)
+            names.append(a.name)
+            if len(names) >= limit:
+                break
+    return names
+
+
 def _find_app_path_registry(exe_name: str) -> str | None:
     if sys.platform != "win32":
         return None
@@ -250,15 +310,17 @@ def _find_app_path_registry(exe_name: str) -> str | None:
 
 
 def launch_installed_app(app: InstalledApp) -> str:
-    """Launch a resolved InstalledApp on Windows."""
+    """Launch a resolved InstalledApp on Windows without console flashes."""
     if sys.platform != "win32":
         raise RuntimeError("Windows launch_installed_app called on non-Windows platform")
-    if app.kind == "uri":
-        os.startfile(app.target)  # noqa: S606
-    elif app.kind == "lnk":
+    creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+    if app.kind in {"uri", "lnk"}:
         os.startfile(app.target)  # noqa: S606
     elif app.kind == "exe":
-        subprocess.Popen([app.target], close_fds=True)
+        if app.target.lower().endswith((".cmd", ".bat")):
+            subprocess.Popen([app.target], close_fds=True, creationflags=creationflags)
+        else:
+            subprocess.Popen([app.target], close_fds=True)
     elif app.kind == "appid":
         subprocess.Popen(["explorer.exe", f"shell:AppsFolder\\{app.target}"], close_fds=True)
     else:
@@ -266,7 +328,7 @@ def launch_installed_app(app: InstalledApp) -> str:
     return app.name
 
 
-def resolve_open_target(raw_name: str, *, allow_catalog_scan: bool = True) -> OpenResolution:
+def resolve_open_target(raw_name: str, *, allow_catalog_scan: bool = True, force_web: bool = False) -> OpenResolution:
     """Resolve `raw_name` preferring Windows local apps first; ask when absent or ambiguous."""
     name = raw_name.strip()
     if not name:
@@ -284,10 +346,17 @@ def resolve_open_target(raw_name: str, *, allow_catalog_scan: bool = True) -> Op
     if not norm:
         raise ValueError(f"invalid target name: {name!r}")
 
+    if force_web:
+        web_url = _WEB_ALIASES.get(norm) or f"https://www.google.com/search?q={quote_plus(name)}"
+        return OpenResolution(status="url", label=web_url, url=web_url)
+
+    # Canonicalize Hindi/short aliases (e.g. "VS Code" -> "visualstudiocode", "विजुअल स्टूडियो कोड" -> "visualstudiocode")
+    canon = _SPOKEN_CANONICAL.get(norm, norm)
+
     # 2. Known Windows user folders
-    if norm in _FOLDER_ALIASES:
-        folder = _FOLDER_ALIASES[norm]
-        if not folder.exists() and norm in {"desktop", "documents", "pictures"}:
+    if canon in _FOLDER_ALIASES:
+        folder = _FOLDER_ALIASES[canon]
+        if not folder.exists() and canon in {"desktop", "documents", "pictures"}:
             od = Path.home() / "OneDrive" / folder.name
             if od.exists():
                 folder = od
@@ -295,55 +364,61 @@ def resolve_open_target(raw_name: str, *, allow_catalog_scan: bool = True) -> Op
             return OpenResolution(status="folder", label=folder.name, url=str(folder))
 
     # 3. Direct built-in Windows aliases (Notepad, Calculator, Settings, Chrome, etc.)
-    alias_target = _APP_ALIASES.get(norm)
+    alias_target = _APP_ALIASES.get(canon) or _APP_ALIASES.get(norm)
     if alias_target:
         if alias_target.endswith(":"):
             return OpenResolution(
                 status="local",
                 label=name,
-                app=InstalledApp(name=name, norm=norm, kind="uri", target=alias_target),
+                app=InstalledApp(name=name, norm=canon, kind="uri", target=alias_target),
             )
         resolved = shutil.which(alias_target) or _find_app_path_registry(alias_target)
         if resolved:
             return OpenResolution(
                 status="local",
                 label=name,
-                app=InstalledApp(name=name, norm=norm, kind="exe", target=resolved),
+                app=InstalledApp(name=name, norm=canon, kind="exe", target=resolved),
             )
 
-    # 4. Full Windows installed apps catalog (StartApps PWAs/UWP, Start Menu .lnk, Local Programs)
+    # 4. Full Windows installed apps catalog (Start Menu .lnk, exe, StartApps PWAs/UWP)
     if sys.platform == "win32" and allow_catalog_scan:
         apps = _CATALOG.ensure_loaded(include_start_apps=True)
-        # Prefer exe/lnk over appid when multiple exist for exact normalized name (e.g. Antigravity)
-        priority = {"exe": 0, "lnk": 1, "appid": 2, "uri": 3}
-        exact_matches = [a for a in apps if a.norm == norm]
+        priority = {"lnk": 0, "exe": 1, "appid": 2, "uri": 3}
+        exact_matches = [a for a in apps if a.norm in {norm, canon}]
         if exact_matches:
-            exact_matches.sort(key=lambda a: priority.get(a.kind, 9))
+            # Prefer real .exe / .lnk over .cmd
+            exact_matches.sort(
+                key=lambda a: (
+                    1 if a.target.lower().endswith((".cmd", ".bat")) else 0,
+                    priority.get(a.kind, 9),
+                )
+            )
             best = exact_matches[0]
             return OpenResolution(status="local", label=best.name, app=best)
 
-    # 5. Direct executable on PATH or App Paths registry
-    exe_hit = shutil.which(name) or shutil.which(f"{name.lower().removesuffix('.exe')}.exe") or _find_app_path_registry(name)
-    if exe_hit:
-        return OpenResolution(
-            status="local",
-            label=name,
-            app=InstalledApp(name=name, norm=norm, kind="exe", target=exe_hit),
-        )
+    # 5. Direct .exe on PATH or App Paths registry (skip .cmd when .exe exists)
+    for candidate in (name, f"{canon}.exe", f"{norm}.exe"):
+        exe_hit = shutil.which(candidate) or _find_app_path_registry(candidate)
+        if exe_hit and not exe_hit.lower().endswith((".cmd", ".bat")):
+            return OpenResolution(
+                status="local",
+                label=name,
+                app=InstalledApp(name=name, norm=canon, kind="exe", target=exe_hit),
+            )
 
-    # 6. Not found as an exact Windows app -> find close local suggestions + web option, and ASK!
+    # 6. Not found as an exact Windows app -> gather close local matches + web URL, and ASK!
     local_suggestions: list[InstalledApp] = []
     if sys.platform == "win32" and allow_catalog_scan:
         seen_names: set[str] = set()
         for a in _CATALOG.ensure_loaded(include_start_apps=True):
-            if norm in a.norm or a.norm in norm:
+            if canon in a.norm or a.norm in canon:
                 if a.name.lower() not in seen_names:
                     seen_names.add(a.name.lower())
                     local_suggestions.append(a)
                 if len(local_suggestions) >= 3:
                     break
 
-    web_url = _WEB_ALIASES.get(norm) or f"https://www.google.com/search?q={quote_plus(name)}"
+    web_url = _WEB_ALIASES.get(canon) or _WEB_ALIASES.get(norm) or f"https://www.google.com/search?q={quote_plus(name)}"
     return OpenResolution(
         status="ask",
         label=name,

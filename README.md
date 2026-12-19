@@ -21,11 +21,12 @@
 
 **Windows Freefall** brings an **OpenAI Skydive-style** real-time voice & vision agent to **Windows 10 and Windows 11**, open-source and model-agnostic (Google Gemini, OpenAI, Anthropic, OpenRouter, or local Ollama).
 
-Built for speed and daily usability on Windows:
+Built for Skydive-speed daily usability on Windows:
+- **⚡ Turbo Mode (Default — Zero Popups, Skydive Speed)**: Executes with `minimal` thinking latency, continuous background `2 fps` screen streaming (`0 ms` frame readiness), capped waits (`<= 350 ms`), and **zero interruption popups** (`confirmations=False`). Multi-step requests like opening YouTube and saying *"Venom Stack"* batch actions smoothly in one turn.
 - **Skydive-Style Light Frosted UI + Visual Overlay**: Compact top-center control pill (`Ctrl+Space` / `Ctrl+Shift+Space`) plus a click-through visual target/annotation overlay (`WDA_EXCLUDEFROMCAPTURE`, invisible to screenshots).
-- **Windows App-First Discovery (`shell:AppsFolder` + Start Menu + `.exe`)**: Saying *"Antigravity"*, *"anti-gravity"*, or *"YouTube Music खोलो"* launches your **local Windows app** immediately (~15 ms). If an app isn't installed locally (like *"YouTube"*), Freefall **asks** whether to open a matching local app, search Windows, or open on the Web.
-- **Fast Voice & Thinking Models**: Powered by `gemini-transcribe-1` (~620 ms STT) and `gemini-3.5-flash-lite` / `gemini-3.1-flash-lite` (`medium` thinking + automatic fallback) with zero-latency local safety checks (`decider = "local"`).
-- **Smart Permissions**: Routine opens, clicks, typing, and shortcuts execute automatically with zero annoying popups; confirmations appear **only** for critical actions (deletes, closing apps, payments, credentials).
+- **Full Windows Installed-Apps Awareness (`shell:AppsFolder` + Start Menu + `.exe`)**: Indexes all installed local Windows apps and feeds the catalog directly into the planner. Commands like *"Visual Studio Code खोल दो"*, *"Anti-Gravity"*, or *"YouTube Music खोलो"* launch your **local Windows app** immediately (~15 ms). Opens the web **only** when explicitly asked (e.g., *"वेब पर खोलो"* / *"on web"*), and asks cleanly if a bare app (like *"YouTube"*) isn't installed locally.
+- **Best Working Gemini Thinking + Voice Stack**: Defaults to `gemini:gemini-3-flash-preview` (with resilient automatic fallback to `gemini-3.5-flash-lite` / `gemini-3.1-flash-lite`), paired with `gemini-transcribe-1` (~620 ms multilingual English/Hindi voice recognition) and `0 ms` local safety checks (`decider = "local"`).
+- **Zero Unnecessary Popups**: Routine opens, clicks, typing, shortcuts, and continuous automation execute smoothly without popup prompts blocking you.
 
 ---
 
@@ -54,7 +55,7 @@ cd windows-freefall
 5. Creates **Start Menu** and **Desktop** shortcuts (`Freefall`) that launch the floating desktop app directly with no console window.
 
 > **Installer options:**
-> - `.\install.ps1 -Provider gemini:gemini-3.1-flash-lite` — pre-configures `~/.config/freefall/config.toml` for Gemini (never writes API keys to disk).
+> - `.\install.ps1 -Provider gemini:gemini-3-flash-preview` — pre-configures `~/.config/freefall/config.toml` for Gemini 3 Flash Preview + `gemini-transcribe-1` (never writes API keys to disk).
 > - `.\install.ps1 -SkipLocalStt` — skips the ~120 MB offline ONNX speech dependencies.
 > - `.\install.ps1 -SkipShortcuts` — installs CLI tools without Start Menu/Desktop icons.
 
@@ -71,10 +72,10 @@ API keys are read strictly from environment variables and are **never** written 
 [Environment]::SetEnvironmentVariable("GEMINI_API_KEY", "YOUR_GEMINI_API_KEY", "User")
 ```
 
-Configure Gemini (`gemini-3.5-flash-lite` + `gemini-transcribe-1` + `0 ms` local decider) in `%USERPROFILE%\.config\freefall\config.toml`:
+Configure Gemini (`gemini-3-flash-preview` + `gemini-transcribe-1` + `0 ms` local decider) in `%USERPROFILE%\.config\freefall\config.toml`:
 
 ```toml
-provider = "gemini:gemini-3.5-flash-lite"
+provider = "gemini:gemini-3-flash-preview"
 decider = "local"
 stt = "gemini:gemini-transcribe-1"
 ```
@@ -85,7 +86,7 @@ Set the environment variable for whichever service you prefer:
 
 | Provider | Environment Variable | Example `--provider` flag |
 |---|---|---|
-| Google Gemini | `GEMINI_API_KEY` | `gemini:gemini-3.1-flash-lite` |
+| Google Gemini | `GEMINI_API_KEY` | `gemini:gemini-3-flash-preview` |
 | OpenAI | `OPENAI_API_KEY` | `openai:gpt-5.4` |
 | Anthropic | `ANTHROPIC_API_KEY` | `anthropic:claude-haiku-5-5` |
 | OpenRouter | `OPENROUTER_API_KEY` | `openrouter:google/gemini-3.1-flash-lite` |
@@ -130,8 +131,8 @@ Double-click **Freefall** on your Desktop or Start Menu — or press **`Ctrl + A
   - **Hold `Ctrl + Space`** anywhere, speak a command (like *"Open Notepad"*), and release to run immediately.
   - **Tap `Ctrl + Shift + Space`** anywhere to speak once — it automatically detects when you stop talking and executes right away.
   - Or toggle **Auto Voice: On** inside the card for continuous hands-free commands.
-- **Instant Local Execution (~15 ms)**: Commands like *"Open Notepad"*, *"Open YouTube"*, *"Open Downloads"*, *"Scroll down"*, and *"Next tab"* execute immediately without waiting for cloud round-trips.
-- **Smart Permissions**: Routine opens, clicks, and typing run automatically with zero popups — confirmation prompts appear **only** for critical actions (deleting files, closing apps, payments, or credentials). Pressing **`Esc` twice** stops everything at once.
+- **Instant Local Execution (~15 ms)**: Commands like *"Visual Studio Code खोल दो"*, *"Open Notepad"*, *"Open YouTube Music"*, *"Open Downloads"*, *"Scroll down"*, and *"Next tab"* launch local apps or desktop actions immediately without web-search mistakes.
+- **⚡ Turbo Mode (Zero Popups)**: Runs at full Skydive speed with zero confirmation popups and continuous background screen streaming. Pressing **`Esc` twice** still stops everything immediately.
 
 ### 2. Native Windows Client (`freefall-windows`)
 ```powershell
@@ -201,9 +202,9 @@ Supported offline models: `parakeet:v3` (670 MB, 25 European languages), `canary
 | **Open Source & Free** | Yes (MIT) — bring your own API key or run local Ollama | Closed-source ($100–$200/mo ChatGPT Pro / Business) |
 | **Native Windows 10/11** | Full floating Skydive UI, System Tray, Startup, `SendInput`, `AppsFolder` PWAs | macOS first; Windows limited / rolling out |
 | **Voice Hotkeys** | Hold `Ctrl+Space`, Tap `Ctrl+Shift+Space`, `Ctrl+Alt+F`, Auto Voice VAD | `Ctrl+Space` |
-| **Models** | Gemini (`3.5-flash-lite`, `3.1-flash-lite`), OpenAI, Anthropic, OpenRouter, Ollama | OpenAI only |
+| **Models** | Gemini (`3-flash-preview`, `3.5-flash-lite`, `3.1-flash-lite`), OpenAI, Anthropic, OpenRouter, Ollama | OpenAI only |
 | **Visual Screen Overlay** | Click-through target rings, circles, highlights, arrows (`WDA_EXCLUDEFROMCAPTURE`) | On-screen annotations & cursor |
-| **Safety Override** | `Esc` ×2, mouse/keyboard takeover, Smart Permissions | `Esc` ×2, mouse takeover |
+| **Speed & Control** | ⚡ Turbo Mode (zero popups, `2 fps` continuous stream), `Esc` ×2, click takeover | Skydive Fast/Fastest modes, `Esc` ×2 |
 
 ---
 

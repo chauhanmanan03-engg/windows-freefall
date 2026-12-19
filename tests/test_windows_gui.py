@@ -121,15 +121,42 @@ def test_gui_engine_runs_fake_demo_dry_run(monkeypatch, tmp_path):
     assert answers
 
 
-def test_smart_permissions_only_prompts_on_critical_verdicts():
+def test_smart_permissions_and_turbo_mode_popups():
     from freefall.gui.engine import _needs_user_popup
     from freefall.safety.gate import CLOSE_REASON, Verdict
 
-    assert _needs_user_popup(Verdict("confirm", "the focused element is unknown", 0.0), True) is False
-    assert _needs_user_popup(Verdict("confirm", "multiline text presses Return", 0.2), True) is False
-    assert _needs_user_popup(Verdict("confirm", "deletes: shift+forwarddelete", 0.9), True) is True
-    assert _needs_user_popup(Verdict("confirm", f"{CLOSE_REASON}: alt+f4", 0.5), True) is True
-    assert _needs_user_popup(Verdict("confirm", "sends payment", 0.85), True) is True
+    # Turbo mode skips all interactive confirmation popups so actions never stall
+    assert _needs_user_popup(Verdict("confirm", "deletes: shift+forwarddelete", 0.9), turbo=True, smart_permissions=True) is False
+    assert _needs_user_popup(Verdict("confirm", "sends payment", 0.85), turbo=True, smart_permissions=False) is False
+
+    # Non-Turbo Smart Permissions prompts only for critical verdicts
+    assert _needs_user_popup(Verdict("confirm", "the focused element is unknown", 0.0), turbo=False, smart_permissions=True) is False
+    assert _needs_user_popup(Verdict("confirm", "multiline text presses Return", 0.2), turbo=False, smart_permissions=True) is False
+    assert _needs_user_popup(Verdict("confirm", "deletes: shift+forwarddelete", 0.9), turbo=False, smart_permissions=True) is True
+    assert _needs_user_popup(Verdict("confirm", f"{CLOSE_REASON}: alt+f4", 0.5), turbo=False, smart_permissions=True) is True
+    assert _needs_user_popup(Verdict("confirm", "sends payment", 0.85), turbo=False, smart_permissions=True) is True
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Turbo wait cap test")
+def test_turbo_executor_caps_wait_to_350ms():
+    import asyncio
+    from freefall.act.backend import make_input_backend
+    from freefall.act.executor import ExecResult
+    from freefall.clock import SessionClock
+    from freefall.commands import parse_line
+    from freefall.gui.engine import _TurboExecutor
+    from freefall.safety.killswitch import KillSwitch
+
+    recorded = []
+
+    async def fake_parent_exec(self, cmd, frame):
+        recorded.append((cmd.verb, dict(cmd.args)))
+        return ExecResult(command=cmd)
+
+    with patch("freefall.act.executor.Executor.execute", new=fake_parent_exec):
+        ex = _TurboExecutor(make_input_backend(False), SessionClock(), KillSwitch(), max_wait_ms=350)
+        asyncio.run(ex.execute(parse_line("wait 5000"), None))
+    assert recorded == [("wait", {"ms": 350})]
 
 
 def test_normalize_mic_pcm_boosts_quiet_audio_safely():
@@ -176,23 +203,58 @@ def test_resolve_open_target_prefers_windows_apps_and_asks_when_missing(monkeypa
 
     fake_apps = [
         InstalledApp(name="Antigravity", norm="antigravity", kind="exe", target=r"C:\Apps\Antigravity.exe"),
+        InstalledApp(name="Visual Studio Code", norm="visualstudiocode", kind="lnk", target=r"C:\Apps\Visual Studio Code.lnk"),
         InstalledApp(name="YouTube Music", norm="youtubemusic", kind="lnk", target=r"C:\Apps\YouTube Music.lnk"),
     ]
     monkeypatch.setattr(_CATALOG, "ensure_loaded", lambda include_start_apps=True: list(fake_apps))
 
-    # Hyphenated / Hindi-mixed commands resolve directly to local Windows apps
-    assert extract_open_query("anti-gravity") == "anti-gravity"
-    assert extract_open_query("YouTube Music खोलो") == "YouTube Music"
-    assert extract_open_query("Antigravity kholo") == "Antigravity"
+    # Hyphenated / Hindi-mixed / web-explicit commands resolve cleanly
+    assert extract_open_query("anti-gravity") == ("anti-gravity", False)
+    assert extract_open_query("Visual Studio Code खोल दो") == ("Visual Studio Code", False)
+    assert extract_open_query("मेरे कंप्यूटर में Visual Studio Code खोल दो") == ("Visual Studio Code", False)
+    assert extract_open_query("YouTube Music खोलो") == ("YouTube Music", False)
+    assert extract_open_query("Antigravity kholo") == ("Antigravity", False)
+    assert extract_open_query("वेब पर खोलो YouTube") == ("YouTube", True)
+    # In-app commands and multi-clause tasks bypass instant-open so Gemini Brain executes all steps
+    assert extract_open_query("YouTube पर Venom Stack चलाओ") is None
+    assert extract_open_query("Venom Stack चलाओ") is None
+    assert extract_open_query("Google Chrome खोलो, YouTube खोलो, Venom Stack चलाओ") is None
 
     r_ag = resolve_open_target("anti-gravity")
     assert r_ag.status == "local" and r_ag.app is not None and r_ag.app.name == "Antigravity"
 
+    r_vsc = resolve_open_target("विजुअल स्टूडियो कोड")
+    assert r_vsc.status == "local" and r_vsc.app is not None and r_vsc.app.name == "Visual Studio Code"
+
     r_ytm = resolve_open_target("YouTube Music")
     assert r_ytm.status == "local" and r_ytm.app is not None and r_ytm.app.name == "YouTube Music"
+
+    # Web search happens ONLY when explicitly requested
+    r_web = resolve_open_target("YouTube", force_web=True)
+    assert r_web.status == "url" and r_web.url == "https://www.youtube.com"
 
     # Bare "YouTube" is not an exact local app -> asks user (Windows YouTube Music vs Web youtube.com)
     r_yt = resolve_open_target("YouTube")
     assert r_yt.status == "ask"
     assert [a.name for a in r_yt.local_options] == ["YouTube Music"]
     assert r_yt.web_url == "https://www.youtube.com"
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows hints injection test")
+def test_build_windows_hints_includes_installed_apps_and_local_first_rule(monkeypatch):
+    pytest.importorskip("PySide6")
+    monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
+    monkeypatch.setattr("freefall.gui.engine.list_installed_apps", lambda limit=80: ["Visual Studio Code", "Antigravity", "YouTube Music"])
+
+    from PySide6.QtWidgets import QApplication
+    from freefall.gui.engine import FreefallEngine
+
+    app = QApplication.instance() or QApplication([])
+    assert app is not None
+    eng = FreefallEngine()
+    hints = eng._build_windows_hints("Visual Studio Code खोल दो")
+    joined = "\n".join(hints)
+    eng.shutdown()
+    assert "Visual Studio Code, Antigravity, YouTube Music" in joined
+    assert "Do NOT search the web" in joined
+    assert "TURBO EXECUTION" in joined

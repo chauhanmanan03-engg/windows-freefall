@@ -17,7 +17,7 @@
   irm https://raw.githubusercontent.com/chauhanmanan03-engg/windows-freefall/main/install.ps1 | iex
 
 .EXAMPLE
-  .\install.ps1 -Provider gemini:gemini-3.1-flash-lite
+  .\install.ps1 -Provider gemini:gemini-3-flash-preview
 #>
 param(
   [string] $RepoUrl = "https://github.com/chauhanmanan03-engg/windows-freefall.git",

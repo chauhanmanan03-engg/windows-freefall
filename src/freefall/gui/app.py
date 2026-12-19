@@ -30,6 +30,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from ..act.windows_open import list_installed_apps
 from ..config import DEFAULT_KEY_ENVS, load_config
 from .engine import FreefallEngine
 from .hotkeys import GlobalHotkeyMonitor, MicRecorder, list_input_devices
@@ -48,7 +49,7 @@ _STATE_COLORS = {
 }
 
 _PROVIDER_DEFAULTS = {
-    "gemini": ("gemini:gemini-3.5-flash-lite", "GEMINI_API_KEY"),
+    "gemini": ("gemini:gemini-3-flash-preview", "GEMINI_API_KEY"),
     "openrouter": ("openrouter:google/gemini-3.1-flash-lite", "OPENROUTER_API_KEY"),
     "openai": ("openai:gpt-5.4", "OPENAI_API_KEY"),
     "anthropic": ("anthropic:claude-haiku-5-5", "ANTHROPIC_API_KEY"),
@@ -162,6 +163,19 @@ QPushButton#ModeBtn[selected="true"] {
     background-color: #FFFFFF;
     border: 1px solid #E2E8F0;
     color: #0F172A;
+}
+QPushButton#TurboBtn {
+    background-color: #F8FAFC;
+    border: 1px solid #E2E8F0;
+    border-radius: 9px;
+    padding: 6px 10px;
+    color: #64748B;
+    font-weight: 700;
+}
+QPushButton#TurboBtn[active="true"] {
+    background-color: #E0F2FE;
+    border: 1px solid #38BDF8;
+    color: #0369A1;
 }
 QPushButton#StopBtn {
     background-color: #FEF2F2;
@@ -412,7 +426,7 @@ class SettingsDialog(QDialog):
         layout.addWidget(QLabel("AI Provider"))
         self.vendor_combo = QComboBox()
         for vendor, label in [
-            ("gemini", "Google Gemini (Fast & Recommended)"),
+            ("gemini", "Google Gemini (Best & Fastest)"),
             ("openrouter", "OpenRouter"),
             ("openai", "OpenAI"),
             ("anthropic", "Anthropic Claude"),
@@ -482,13 +496,19 @@ class SettingsDialog(QDialog):
         self.speak_chk.setChecked(engine.settings.speak_replies)
         layout.addWidget(self.speak_chk)
 
-        self.smart_perm_chk = QCheckBox("Smart permissions (auto-allow normal actions; ask only for delete/close/pay)")
-        self.smart_perm_chk.setChecked(engine.settings.smart_permissions)
-        layout.addWidget(self.smart_perm_chk)
+        self.turbo_chk = QCheckBox("Turbo mode (fastest — zero permission popups, minimal latency)")
+        self.turbo_chk.setChecked(engine.settings.turbo)
+        layout.addWidget(self.turbo_chk)
 
         self.ptt_chk = QCheckBox("Global voice shortcuts (Hold Ctrl+Space, or tap Ctrl+Shift+Space)")
         self.ptt_chk.setChecked(engine.settings.ptt_hotkey)
         layout.addWidget(self.ptt_chk)
+
+        local_count = len(list_installed_apps(limit=200)) if sys.platform == "win32" else 0
+        if local_count:
+            apps_info = QLabel(f"Indexed {local_count} local Windows apps (local-first launch enabled)")
+            apps_info.setStyleSheet("color: #0369A1; font-size: 11px;")
+            layout.addWidget(apps_info)
 
         btns = QHBoxLayout()
         btns.addStretch(1)
@@ -520,7 +540,8 @@ class SettingsDialog(QDialog):
         )
 
         self.engine.settings.speak_replies = self.speak_chk.isChecked()
-        self.engine.settings.smart_permissions = self.smart_perm_chk.isChecked()
+        self.engine.settings.turbo = self.turbo_chk.isChecked()
+        self.engine.settings.smart_permissions = False
         self.engine.settings.ptt_hotkey = self.ptt_chk.isChecked()
         self.engine.settings.mic_device = self.mic_combo.currentData()
         self.engine.reload_status()
@@ -631,7 +652,7 @@ class SkydiveWindow(QWidget):
         ask_row.setSpacing(8)
         self.ask_box = _AskTextEdit()
         self.ask_box.setObjectName("AskBox")
-        self.ask_box.setPlaceholderText("Ask or say: 'Open Notepad', 'Open YouTube', 'Click Search'...")
+        self.ask_box.setPlaceholderText("Ask or say: 'Visual Studio Code खोल दो', 'YouTube पे Venom Stack चलाओ'...")
         self.ask_box.setFixedHeight(58)
         self.ask_box.submitted.connect(self._on_submit_text)
         ask_row.addWidget(self.ask_box, 1)
@@ -695,6 +716,15 @@ class SkydiveWindow(QWidget):
             btn.clicked.connect(lambda _=False, m=mode_key: self._set_mode(m))
             mode_row.addWidget(btn, 1)
             self._mode_buttons[mode_key] = btn
+
+        self.turbo_btn = QPushButton("⚡ Turbo")
+        self.turbo_btn.setObjectName("TurboBtn")
+        self.turbo_btn.setCheckable(True)
+        self.turbo_btn.setChecked(True)
+        self.turbo_btn.setProperty("active", "true")
+        self.turbo_btn.setToolTip("Turbo mode: fastest Skydive execution with zero confirmation popups")
+        self.turbo_btn.toggled.connect(self._on_turbo_toggled)
+        mode_row.addWidget(self.turbo_btn, 1)
         root.addWidget(mode_frame)
 
         # Inline critical-only confirmation card
@@ -923,6 +953,13 @@ class SkydiveWindow(QWidget):
         self.auto_btn.style().polish(self.auto_btn)
         self.engine.set_handsfree(checked)
 
+    def _on_turbo_toggled(self, checked: bool) -> None:
+        self.turbo_btn.setProperty("active", "true" if checked else "false")
+        self.turbo_btn.style().unpolish(self.turbo_btn)
+        self.turbo_btn.style().polish(self.turbo_btn)
+        self.engine.settings.turbo = checked
+        self.engine.settings.smart_permissions = False
+
     def _on_submit_text(self) -> None:
         text = self.ask_box.toPlainText().strip()
         if not text:
@@ -1104,7 +1141,8 @@ class SkydiveWindow(QWidget):
 
     def _open_settings(self) -> None:
         dlg = SettingsDialog(self, self.engine)
-        dlg.exec()
+        if dlg.exec():
+            self.turbo_btn.setChecked(self.engine.settings.turbo)
 
     def _quit_app(self) -> None:
         self.hotkeys.stop()
