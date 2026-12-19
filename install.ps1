@@ -289,7 +289,7 @@ if ($Provider) {
   New-Item -ItemType Directory -Force -Path $cfgDir | Out-Null
   $cfgLines = @("provider = `"$Provider`"", "decider = `"local`"")
   if ($Provider -like "gemini:*") {
-    $cfgLines += "stt = `"$Provider`""
+    $cfgLines += 'stt = "gemini:gemini-transcribe-1"'
   }
   [IO.File]::WriteAllText($cfgFile, ($cfgLines -join "`n") + "`n", [Text.Encoding]::UTF8)
   Write-Host "Wrote provider configuration to $cfgFile (keys are read from environment variables only)"

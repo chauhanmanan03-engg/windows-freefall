@@ -13,15 +13,19 @@
   <img src="https://img.shields.io/badge/Rust-Native%20Client-black?logo=rust" alt="Rust Native Client">
 </p>
 
-<p align="center"><b>Speak or type, and let it navigate your Windows desktop.</b></p>
+<p align="center"><b>An open-source Windows clone of OpenAI Skydive. Speak or type — it sees, points, and clicks across your Windows desktop.</b></p>
 
 <p align="center">
   <img src="assets/freefall-hook-talk-small.gif" alt="Freefall watching the screen and responding to a spoken or typed command" width="420">
 </p>
 
-**Windows Freefall** is a Windows-ready distribution and installer of [Freefall](https://github.com/walidboulanouar/freefall) — an open-source voice and screen automation agent that streams your display, plans UI actions line by line with your choice of AI model (Google Gemini, OpenAI, Anthropic, OpenRouter, or local Ollama), and passes every action through a safety gate before touching your apps.
+**Windows Freefall** brings an **OpenAI Skydive-style** real-time voice & vision agent to **Windows 10 and Windows 11**, open-source and model-agnostic (Google Gemini, OpenAI, Anthropic, OpenRouter, or local Ollama).
 
-It pairs a **native Rust Windows client** (`freefall-windows.exe` using Windows.Graphics.Capture, UI Automation, and low-level keyboard/mouse hooks) with the **Python planning brain** (`freefall`), packaged with a one-command PowerShell installer, Start Menu & Desktop shortcuts, and automatic brain lifecycle management.
+Built for speed and daily usability on Windows:
+- **Skydive-Style Light Frosted UI + Visual Overlay**: Compact top-center control pill (`Ctrl+Space` / `Ctrl+Shift+Space`) plus a click-through visual target/annotation overlay (`WDA_EXCLUDEFROMCAPTURE`, invisible to screenshots).
+- **Windows App-First Discovery (`shell:AppsFolder` + Start Menu + `.exe`)**: Saying *"Antigravity"*, *"anti-gravity"*, or *"YouTube Music खोलो"* launches your **local Windows app** immediately (~15 ms). If an app isn't installed locally (like *"YouTube"*), Freefall **asks** whether to open a matching local app, search Windows, or open on the Web.
+- **Fast Voice & Thinking Models**: Powered by `gemini-transcribe-1` (~620 ms STT) and `gemini-3.5-flash-lite` / `gemini-3.1-flash-lite` (`medium` thinking + automatic fallback) with zero-latency local safety checks (`decider = "local"`).
+- **Smart Permissions**: Routine opens, clicks, typing, and shortcuts execute automatically with zero annoying popups; confirmations appear **only** for critical actions (deletes, closing apps, payments, credentials).
 
 ---
 
@@ -67,12 +71,12 @@ API keys are read strictly from environment variables and are **never** written 
 [Environment]::SetEnvironmentVariable("GEMINI_API_KEY", "YOUR_GEMINI_API_KEY", "User")
 ```
 
-Optionally set Gemini as your default planner, safety decider, and speech-to-text backend in `%USERPROFILE%\.config\freefall\config.toml`:
+Configure Gemini (`gemini-3.5-flash-lite` + `gemini-transcribe-1` + `0 ms` local decider) in `%USERPROFILE%\.config\freefall\config.toml`:
 
 ```toml
-provider = "gemini:gemini-3.1-flash-lite"
-decider = "structured:gemini:gemini-3.1-flash-lite"
-stt = "gemini:gemini-3.1-flash-lite"
+provider = "gemini:gemini-3.5-flash-lite"
+decider = "local"
+stt = "gemini:gemini-transcribe-1"
 ```
 
 ### Other Supported Providers
@@ -186,11 +190,20 @@ Supported offline models: `parakeet:v3` (670 MB, 25 European languages), `canary
 
 ---
 
-## Comparison
+## Freefall for Windows vs OpenAI Skydive
 
 <p align="center">
   <img src="assets/freefall-feature-compare.png" alt="Freefall compared with closed-source desktop agents on license, models, platform support, and cost">
 </p>
+
+| Feature | Windows Freefall | OpenAI Skydive |
+|---|---|---|
+| **Open Source & Free** | Yes (MIT) — bring your own API key or run local Ollama | Closed-source ($100–$200/mo ChatGPT Pro / Business) |
+| **Native Windows 10/11** | Full floating Skydive UI, System Tray, Startup, `SendInput`, `AppsFolder` PWAs | macOS first; Windows limited / rolling out |
+| **Voice Hotkeys** | Hold `Ctrl+Space`, Tap `Ctrl+Shift+Space`, `Ctrl+Alt+F`, Auto Voice VAD | `Ctrl+Space` |
+| **Models** | Gemini (`3.5-flash-lite`, `3.1-flash-lite`), OpenAI, Anthropic, OpenRouter, Ollama | OpenAI only |
+| **Visual Screen Overlay** | Click-through target rings, circles, highlights, arrows (`WDA_EXCLUDEFROMCAPTURE`) | On-screen annotations & cursor |
+| **Safety Override** | `Esc` ×2, mouse/keyboard takeover, Smart Permissions | `Esc` ×2, mouse takeover |
 
 ---
 

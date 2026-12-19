@@ -33,6 +33,7 @@ from PySide6.QtWidgets import (
 from ..config import DEFAULT_KEY_ENVS, load_config
 from .engine import FreefallEngine
 from .hotkeys import GlobalHotkeyMonitor, MicRecorder, list_input_devices
+from .overlay import OverlayCanvas, OverlayShape
 
 WDA_EXCLUDEFROMCAPTURE = 0x00000011
 
@@ -47,7 +48,7 @@ _STATE_COLORS = {
 }
 
 _PROVIDER_DEFAULTS = {
-    "gemini": ("gemini:gemini-3.1-flash-lite", "GEMINI_API_KEY"),
+    "gemini": ("gemini:gemini-3.5-flash-lite", "GEMINI_API_KEY"),
     "openrouter": ("openrouter:google/gemini-3.1-flash-lite", "OPENROUTER_API_KEY"),
     "openai": ("openai:gpt-5.4", "OPENAI_API_KEY"),
     "anthropic": ("anthropic:claude-haiku-5-5", "ANTHROPIC_API_KEY"),
@@ -465,7 +466,8 @@ class SettingsDialog(QDialog):
         layout.addWidget(QLabel("Voice Recognition (Speech-to-Text)"))
         self.stt_combo = QComboBox()
         for spec, label in [
-            ("gemini:gemini-3.1-flash-lite", "Gemini Speech-to-Text (English, Hindi & 100+ languages)"),
+            ("gemini:gemini-transcribe-1", "Gemini Transcribe 1 (Fastest — English, Hindi & 100+ languages)"),
+            ("gemini:gemini-3.1-flash-lite", "Gemini 3.1 Flash Lite (Multilingual)"),
             ("parakeet:v3", "Offline Parakeet v3 (local on laptop)"),
             ("whisper:small", "Offline Whisper Small (local on laptop)"),
             ("openai:gpt-4o-mini-transcribe", "OpenAI Whisper API"),
@@ -545,6 +547,7 @@ class SkydiveWindow(QWidget):
         self._drag_pos: QPoint | None = None
         self._busy = False
         self._pending_confirm_id: str | None = None
+        self._pending_open_id: str | None = None
         self._started_from_hidden = start_in_tray
         self._pill_hide_timer = QTimer(self)
         self._pill_hide_timer.setSingleShot(True)
@@ -554,6 +557,7 @@ class SkydiveWindow(QWidget):
         self.recorder = MicRecorder()
         self.recorder.on_level = lambda lvl: self._level_sig.emit(lvl)
         self.pill = CompanionPill()
+        self.overlay = OverlayCanvas()
         self.hotkeys = GlobalHotkeyMonitor(
             on_ptt_down=self._ptt_down_sig.emit,
             on_ptt_up=self._ptt_up_sig.emit,
@@ -719,6 +723,21 @@ class SkydiveWindow(QWidget):
         c_layout.addLayout(c_btns)
         root.addWidget(self.confirm_card)
 
+        # Inline Windows-vs-Web open choice card
+        self.open_choice_card = QFrame(objectName="SubCard")
+        self.open_choice_card.setVisible(False)
+        oc_layout = QVBoxLayout(self.open_choice_card)
+        oc_layout.setContentsMargins(12, 9, 12, 9)
+        oc_layout.setSpacing(6)
+        self.open_choice_title = QLabel("App not found locally — choose where to open:")
+        self.open_choice_title.setStyleSheet("font-weight: 700; font-size: 12px; color: #0F172A;")
+        self.open_choice_title.setWordWrap(True)
+        oc_layout.addWidget(self.open_choice_title)
+        self.open_choice_btns = QVBoxLayout()
+        self.open_choice_btns.setSpacing(5)
+        oc_layout.addLayout(self.open_choice_btns)
+        root.addWidget(self.open_choice_card)
+
         # Answer card
         self.answer_card = QFrame(objectName="AnswerCard")
         self.answer_card.setVisible(False)
@@ -769,6 +788,8 @@ class SkydiveWindow(QWidget):
         self.engine.step_added.connect(self._on_step)
         self.engine.answer_ready.connect(self._on_answer)
         self.engine.confirm_requested.connect(self._on_confirm_requested)
+        self.engine.open_choice_requested.connect(self._on_open_choice_requested)
+        self.engine.overlay_event.connect(self._on_overlay_event)
         self.engine.task_finished.connect(self._on_task_finished)
         self.engine.audio_level.connect(self._on_audio_level)
         self.engine.config_updated.connect(self._on_config_updated)
@@ -948,10 +969,64 @@ class SkydiveWindow(QWidget):
         if req_id:
             self.engine.answer_confirmation(req_id, allow)
 
+    def _on_open_choice_requested(self, req_id: str, query: str, local_options: object, web_url: str) -> None:
+        self._pending_open_id = req_id
+        self.open_choice_title.setText(f'"{query}" was not found as a Windows app. Where should I open it?')
+        while self.open_choice_btns.count():
+            item = self.open_choice_btns.takeAt(0)
+            if item and item.widget():
+                item.widget().deleteLater()
+
+        for app_obj in local_options or []:
+            btn = QPushButton(f"Open {app_obj.name} (Windows App)")
+            btn.setObjectName("PrimaryBtn")
+            btn.clicked.connect(lambda _=False, t=app_obj.target: self._answer_open_choice("local", t))
+            self.open_choice_btns.addWidget(btn)
+
+        row = QHBoxLayout()
+        win_btn = QPushButton("Search Windows")
+        win_btn.clicked.connect(lambda: self._answer_open_choice("search_windows", query))
+        web_btn = QPushButton("Open on Web")
+        if not local_options:
+            web_btn.setObjectName("PrimaryBtn")
+        web_btn.clicked.connect(lambda: self._answer_open_choice("web", web_url))
+        cancel_btn = QPushButton("Cancel")
+        cancel_btn.clicked.connect(lambda: self._answer_open_choice("cancel", ""))
+        row.addWidget(win_btn)
+        row.addWidget(web_btn)
+        row.addWidget(cancel_btn)
+        row_host = QWidget()
+        row_host.setLayout(row)
+        self.open_choice_btns.addWidget(row_host)
+
+        self.open_choice_card.setVisible(True)
+        self._expand_from_pill()
+        self.raise_()
+        self.activateWindow()
+
+    def _answer_open_choice(self, action: str, payload: str) -> None:
+        req_id = self._pending_open_id
+        self._pending_open_id = None
+        self.open_choice_card.setVisible(False)
+        self.adjustSize()
+        if req_id:
+            self.engine.answer_open_choice(req_id, action, payload)
+
+    def _on_overlay_event(self, kind: str, x1: float, y1: float, x2: float, y2: float, label: str) -> None:
+        if kind == "clear":
+            self.overlay.clear_all()
+        elif kind == "pulse":
+            self.overlay.show_pulse(x1, y1, label=label)
+        else:
+            self.overlay.add_shape(OverlayShape(kind=kind, x1=x1, y1=y1, x2=x2, y2=y2, label=label))
+
     def _on_task_finished(self, ok: bool, summary: str) -> None:
         if self.confirm_card.isVisible():
             self.confirm_card.setVisible(False)
             self._pending_confirm_id = None
+        if self.open_choice_card.isVisible():
+            self.open_choice_card.setVisible(False)
+            self._pending_open_id = None
         if ok:
             self._add_step_item(f"✓ {summary or 'Done'}", "#059669")
         else:
@@ -978,6 +1053,8 @@ class SkydiveWindow(QWidget):
     def _on_escape_key(self) -> None:
         if self.confirm_card.isVisible():
             self._answer_confirm(False)
+        elif self.open_choice_card.isVisible():
+            self._answer_open_choice("cancel", "")
         elif self._busy:
             self._on_stop()
 
@@ -1032,6 +1109,7 @@ class SkydiveWindow(QWidget):
     def _quit_app(self) -> None:
         self.hotkeys.stop()
         self.recorder.stop()
+        self.overlay.clear_all()
         self.engine.shutdown()
         self.tray.hide()
         QApplication.quit()

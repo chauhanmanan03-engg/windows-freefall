@@ -149,7 +149,7 @@ def test_gui_engine_instant_open_notepad_skips_brain(monkeypatch):
     pytest.importorskip("PySide6")
     monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
     opened = []
-    monkeypatch.setattr("freefall.gui.engine.open_target", lambda name: (opened.append(name), name)[1])
+    monkeypatch.setattr("freefall.gui.engine.launch_installed_app", lambda app: (opened.append(app.name), app.name)[1])
 
     from PySide6.QtCore import QTimer
     from PySide6.QtWidgets import QApplication
@@ -168,3 +168,31 @@ def test_gui_engine_instant_open_notepad_skips_brain(monkeypatch):
     eng.shutdown()
     assert opened == ["Notepad"]
     assert done == [(True, "Opened Notepad")]
+
+
+def test_resolve_open_target_prefers_windows_apps_and_asks_when_missing(monkeypatch):
+    from freefall.act.windows_open import InstalledApp, _CATALOG, resolve_open_target
+    from freefall.gui.engine import extract_open_query
+
+    fake_apps = [
+        InstalledApp(name="Antigravity", norm="antigravity", kind="exe", target=r"C:\Apps\Antigravity.exe"),
+        InstalledApp(name="YouTube Music", norm="youtubemusic", kind="lnk", target=r"C:\Apps\YouTube Music.lnk"),
+    ]
+    monkeypatch.setattr(_CATALOG, "ensure_loaded", lambda include_start_apps=True: list(fake_apps))
+
+    # Hyphenated / Hindi-mixed commands resolve directly to local Windows apps
+    assert extract_open_query("anti-gravity") == "anti-gravity"
+    assert extract_open_query("YouTube Music खोलो") == "YouTube Music"
+    assert extract_open_query("Antigravity kholo") == "Antigravity"
+
+    r_ag = resolve_open_target("anti-gravity")
+    assert r_ag.status == "local" and r_ag.app is not None and r_ag.app.name == "Antigravity"
+
+    r_ytm = resolve_open_target("YouTube Music")
+    assert r_ytm.status == "local" and r_ytm.app is not None and r_ytm.app.name == "YouTube Music"
+
+    # Bare "YouTube" is not an exact local app -> asks user (Windows YouTube Music vs Web youtube.com)
+    r_yt = resolve_open_target("YouTube")
+    assert r_yt.status == "ask"
+    assert [a.name for a in r_yt.local_options] == ["YouTube Music"]
+    assert r_yt.web_url == "https://www.youtube.com"
